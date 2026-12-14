@@ -2,9 +2,9 @@
 
 A read-only health page for a home Linux server. *Nadi* (नाड़ी) is Sanskrit for pulse.
 
-[![A short silent clip of the Nadi page: a lotus that shows the CPU, a one-line verdict, six vitals and their history charts](docs/media/nadi-demo-preview.webp)](docs/media/nadi-demo.mp4)
+https://github.com/user-attachments/assets/5d45339b-5b28-4de9-a22d-75049672bb41
 
-The clip loops without sound. The full film is [`docs/media/nadi-demo.mp4`](docs/media/nadi-demo.mp4) (38 seconds, 1080p, also silent). Every reading in it is made up: it is the real page, fed with invented data.
+A 38-second look at the page, without sound. Every reading in it is made up: it is the real page, fed with invented data. The same film as a file: [`docs/media/nadi-demo.mp4`](docs/media/nadi-demo.mp4).
 
 ## What you see
 

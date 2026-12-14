@@ -1,0 +1,215 @@
+# Nadi's settings: everything about YOUR server lives in this one file.
+#
+# Copy it and put your server in the copy:
+#
+#   cp nadi.example.toml nadi.toml
+#   ./deploy.sh
+#
+# Keep your copy out of any public repo: it lists your addresses and what runs on your
+# server. Git ignores the name nadi.toml in this folder for that reason. A copy kept
+# somewhere else works too:  ./deploy.sh --config <path>
+#
+# deploy.sh puts it on the server as ~/nadi/nadi.toml, readable by your user only.
+# Nadi reads it once, when it starts. A mistake in here (a typo, an unknown key, a bad
+# address) stops Nadi with a message that names the problem; it never guesses.
+#
+# Every name and address below is made up. Leave a table out and Nadi uses its default.
+
+# ---------------------------------------------------------------- the server
+
+[server]
+# The name shown on the page. Leave it out to show the machine's hostname.
+name = "Homelab"
+
+# The addresses Nadi listens on. A program can be reached on the addresses it binds,
+# and on no others, and Nadi has no login. So this list decides who can open it.
+#   127.0.0.1    the server itself (deploy.sh checks Nadi through it; keep it)
+#   100.64.0.10  this server's Tailscale address (`tailscale ip -4` on the server):
+#                only your own signed-in devices can get there
+# Leave your home network address (like 192.168.1.20) out unless you want every phone,
+# TV and guest on that network to be able to open the page.
+# "0.0.0.0" and "::" mean "every network". Nadi refuses to start with them.
+bind = ["127.0.0.1", "100.64.0.10"]
+
+port = 10800
+
+# Names you type in the browser to reach Nadi, besides the addresses above. A request
+# under any other name is refused. That stops a hostile web page from reaching Nadi
+# by pointing a name of its own at your server ("DNS rebinding").
+hosts = ["homelab", "homelab.example.ts.net"]
+
+# ---------------------------------------------------------------- services
+#
+# One [[services]] block for each thing that should be running.
+#   key    a short name, unique in this list (letters, digits, . _ -)
+#   label  what the page calls it
+#   what   one line that says what it is for (optional)
+#   scope  "system"  a systemd unit of the machine     -> needs unit
+#          "user"    a systemd unit of your own user   -> needs unit
+#          "probe"   an HTTP health address to ask     -> needs url, may have expect
+# No [[services]] at all: Nadi watches none.
+
+[[services]]
+key   = "media-server"
+label = "Media server"
+what  = "Films and shows for the living room"
+scope = "user"
+unit  = "media-server.service"
+
+[[services]]
+key   = "photo-library"
+label = "Photo library"
+what  = "The family photos"
+scope = "user"
+unit  = "photo-library.service"
+
+[[services]]
+key   = "notes-sync"
+label = "Notes sync"
+what  = "Keeps notes in step between devices"
+scope = "user"
+unit  = "notes-sync.service"
+
+# A probe: Nadi asks this address and wants the answer 200. With `expect`, the answer
+# must also be JSON that holds these values. Plain http only, so keep it on this machine.
+[[services]]
+key    = "home-automation"
+label  = "Home automation"
+what   = "Lights, heating and sensors"
+scope  = "probe"
+url    = "http://127.0.0.1:8123/health"
+expect = { status = "ok" }
+
+[[services]]
+key   = "docker"
+label = "Docker"
+what  = "Runs the containers"
+scope = "system"
+unit  = "docker.service"
+
+[[services]]
+key   = "tailscaled"
+label = "Tailscale"
+what  = "The private network between your devices"
+scope = "system"
+unit  = "tailscaled.service"
+
+[[services]]
+key   = "ufw"
+label = "Firewall"
+what  = "Blocks everything except the ways in"
+scope = "system"
+unit  = "ufw.service"
+
+[[services]]
+key   = "unattended-upgrades"
+label = "Auto updates"
+what  = "Installs security fixes by itself"
+scope = "system"
+unit  = "unattended-upgrades.service"
+
+# ---------------------------------------------------------------- doors
+#
+# The ways into the server. If one closes you may be locked out, so a closed door is
+# the loudest alarm Nadi has.
+#   check  "port"       something is listening on that TCP port  -> needs port
+#          "tailscale"  the server is connected to your tailnet
+#          "lan"        the server has a home network address and the router answers
+# No [[doors]] at all: Nadi watches SSH on port 22. To watch none, write: doors = []
+
+[[doors]]
+key   = "ssh"
+label = "SSH"
+what  = "Terminal login"
+check = "port"
+port  = 22
+
+[[doors]]
+key   = "cockpit"
+label = "Cockpit"
+what  = "Web console with a terminal"
+check = "port"
+port  = 9090
+
+[[doors]]
+key   = "tailscale"
+label = "Tailscale"
+what  = "Reach the server from anywhere"
+check = "tailscale"
+
+[[doors]]
+key   = "lan"
+label = "Home network"
+what  = "Reach it at home on 192.168.1.20"
+check = "lan"
+
+# ---------------------------------------------------------------- jobs
+#
+# Things that run on a timer. `unit` is the name its timer and its service share:
+# "backup" means backup.timer and backup.service.
+#   scope      "system" or "user"
+#   max_age_h  optional: complain when the last run is older than this many hours
+# No [[jobs]] at all: Nadi watches none.
+
+[[jobs]]
+key       = "backup"
+label     = "Nightly backup"
+what      = "Copies the important folders to the backup disk"
+unit      = "backup"
+scope     = "system"
+max_age_h = 36
+
+[[jobs]]
+key   = "offsite-copy"
+label = "Off-site copy"
+what  = "Sends an encrypted backup to the cloud"
+unit  = "offsite-copy"
+scope = "system"
+
+[[jobs]]
+key   = "backup-check"
+label = "Backup check"
+what  = "Checks every morning that the off-site copy can be read"
+unit  = "backup-check"
+scope = "system"
+
+[[jobs]]
+key   = "apt-daily-upgrade"
+label = "Security updates"
+what  = "The system installs security fixes"
+unit  = "apt-daily-upgrade"
+scope = "system"
+
+# ---------------------------------------------------------------- folders and ping
+# These are the defaults. Leave the tables out if they suit you.
+
+[folders]
+base          = "~"     # show the biggest folders under this one ("~" is your home folder)
+top           = 10      # how many to show
+every_s       = 3600    # measure again this often (at least 300)
+first_after_s = 60      # first measurement this long after Nadi starts
+timeout_s     = 180     # give up on one measurement after this long
+
+[ping]
+internet = "1.1.1.1"    # an address (not a name) that tells whether the internet answers
+
+# ---------------------------------------------------------------- deploy
+#
+# Read only by deploy.sh, on the computer you deploy from. Nadi itself ignores it.
+
+[deploy]
+# How to reach the server over ssh: an alias from ~/.ssh/config, or user@host.
+ssh_host = "homelab"
+
+# After a deploy, deploy.sh opens Nadi at this address from your computer and wants a
+# healthy answer. It must be one of the `bind` addresses above.
+check = "100.64.0.10"
+
+# Optional: a name for the same address. Only printed as the address to open.
+name = "homelab.example.ts.net"
+
+# Addresses of the server where Nadi must NOT answer, like its home network address.
+# deploy.sh tries each one on purpose. An answer there means Nadi is open to more
+# people than you meant, so deploy.sh stops Nadi and says so. Leave the list out and
+# this check is skipped.
+closed = ["192.168.1.20"]

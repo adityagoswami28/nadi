@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nadi demo stage</title>
+<style>
+@font-face { font-family: "Figtree"; src: url("/app/fonts/figtree-latin-wght-normal.woff2") format("woff2"); font-weight: 300 900; font-style: normal; }
+@font-face { font-family: "Fraunces"; src: url("/app/fonts/fraunces-latin-opsz-normal.woff2") format("woff2"); font-weight: 100 900; font-style: normal; }
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1920px; height: 1080px; overflow: hidden; background: #070815; }
+body { font-family: "Figtree", "Avenir Next", "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+
+#stage { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; overflow: hidden; }
+.layer { position: absolute; inset: 0; }
+
+/* the backdrop behind the window: night first, paper after the theme switch */
+#bg-dark { background: radial-gradient(110% 120% at 50% 40%, #14163c 0%, #0a0b20 52%, #05060f 100%); }
+#bg-light { background: radial-gradient(110% 120% at 50% 40%, #efe7d6 0%, #e4dac4 56%, #d6cab0 100%); clip-path: circle(0px at 960px 540px); }
+
+/* Sizes are multiplied by --z: each device is laid out that many times larger (CSS zoom on the page
+   inside) and scaled back down by the camera, so a close view stays sharp. */
+.device { position: absolute; left: 0; top: 0; transform-origin: 0 0; --z: 1; }
+.device iframe { display: block; border: 0; background: #0f1124; zoom: var(--z); }
+
+#desk { width: calc(1280px * var(--z)); height: calc(834px * var(--z)); }
+#desk .screen {
+  width: 100%; height: 100%; border-radius: calc(12px * var(--z)); overflow: hidden; position: relative; background: var(--bar, #15172d);
+  box-shadow: 0 0 0 calc(1px * var(--z)) var(--edge, rgba(255, 255, 255, .14)),
+    0 calc(36px * var(--z)) calc(90px * var(--z)) calc(-18px * var(--z)) var(--sh1, rgba(0, 0, 0, .7)),
+    0 calc(12px * var(--z)) calc(32px * var(--z)) calc(-8px * var(--z)) var(--sh2, rgba(0, 0, 0, .5));
+}
+#desk .bar {
+  height: calc(34px * var(--z)); background: var(--bar, #15172d); display: flex; align-items: center; gap: calc(8px * var(--z));
+  padding: 0 calc(14px * var(--z)); border-bottom: calc(1px * var(--z)) solid var(--bar-line, rgba(255, 255, 255, .07)); position: relative;
+}
+#desk .bar i { width: calc(11px * var(--z)); height: calc(11px * var(--z)); border-radius: 50%; background: var(--dot, #3a3d63); display: block; }
+#desk .bar b {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: calc(430px * var(--z)); height: calc(21px * var(--z));
+  border-radius: calc(11px * var(--z)); background: var(--field, rgba(255, 255, 255, .07)); color: var(--field-ink, rgba(226, 226, 244, .72));
+  font: 500 calc(12px * var(--z)) / calc(21px * var(--z)) "Figtree", sans-serif; text-align: center; letter-spacing: .01em;
+}
+
+#phone { width: calc(390px * var(--z)); height: calc(844px * var(--z)); visibility: hidden; }
+#phone .screen {
+  width: 100%; height: 100%; border-radius: calc(46px * var(--z)); overflow: hidden; position: relative;
+  box-shadow: 0 0 0 calc(1.2px * var(--z)) rgba(255, 255, 255, .16), 0 0 0 calc(9px * var(--z)) #06070f, 0 0 0 calc(10.2px * var(--z)) rgba(255, 255, 255, .13),
+    0 calc(50px * var(--z)) calc(100px * var(--z)) calc(-20px * var(--z)) var(--sh1, rgba(0, 0, 0, .7)), 0 calc(18px * var(--z)) calc(44px * var(--z)) calc(-10px * var(--z)) var(--sh2, rgba(0, 0, 0, .5));
+}
+
+/* the pointer: its tip is at the element's own 0,0 */
+#pointer { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; transform-origin: 0 0; }
+#pointer svg { position: absolute; left: calc(-3.4px * var(--z)); top: calc(-2.3px * var(--z)); width: calc(34px * var(--z)); height: calc(34px * var(--z)); overflow: visible; transform-origin: 10% 7%; filter: drop-shadow(0 calc(2px * var(--z)) calc(3px * var(--z)) rgba(0, 0, 0, .45)); }
+#ripple {
+  position: absolute; left: 0; top: 0; width: calc(44px * var(--z)); height: calc(44px * var(--z)); margin: calc(-22px * var(--z)) 0 0 calc(-22px * var(--z)); border-radius: 50%;
+  pointer-events: none; opacity: 0; border: calc(2px * var(--z)) solid var(--ring, rgba(255, 255, 255, .85)); background: var(--ring-fill, rgba(255, 255, 255, .16));
+}
+
+/* words: one quiet block near the bottom (centre, left or right, wherever the picture is empty) and a small standing note */
+.cap {
+  position: absolute; bottom: 36px; visibility: hidden; max-width: 700px; padding: 17px 28px 19px; border-radius: 22px;
+  background: #0b0c1b; box-shadow: 0 0 0 1.5px rgba(255, 255, 255, .13), 0 14px 40px -10px rgba(0, 0, 0, .6); color: #f0edf7;
+}
+.cap.centre { left: 50%; max-width: 1100px; text-align: center; }
+.cap.left { left: 28px; width: 731px; max-width: none; min-height: 147px; display: flex; flex-direction: column; justify-content: center; }   /* solid, and as wide as the dimmed strip beside the panel, so the page's own heading does not peek out next to it */
+.cap.right { right: 44px; }
+.cap .kicker { display: block; font: 680 18px/1 "Figtree", sans-serif; letter-spacing: .17em; text-transform: uppercase; color: #6fd3e3; margin-bottom: 10px; }
+.cap .line { display: block; font: 470 35px/1.16 "Fraunces", Georgia, serif; letter-spacing: -.012em; font-variation-settings: "opsz" 48; text-wrap: balance; }
+.cap .w { display: inline-block; white-space: pre; }
+.note {
+  position: absolute; left: 28px; padding: 8px 14px 9px; border-radius: 18px; background: rgba(9, 10, 24, .72);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .1); color: rgba(226, 226, 244, .8); font: 620 15px/1 "Figtree", sans-serif; letter-spacing: .14em; text-transform: uppercase;
+}
+#note-low { bottom: 32px; }
+#note-high { top: 28px; opacity: 0; }
+
+#hud { position: absolute; left: 10px; top: 10px; font: 600 22px ui-monospace, Menlo, monospace; color: #ff0; background: rgba(0, 0, 0, .6); padding: 4px 8px; display: none; z-index: 99; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="layer" id="bg-dark"></div>
+  <div class="layer" id="bg-light"></div>
+  <div class="layer" id="world">
+    <div class="device" id="desk">
+      <div class="screen"><div class="bar"><i></i><i></i><i></i><b id="address"></b></div></div>
+      <div id="ripple"></div>
+      <div id="pointer"><svg viewBox="0 0 30 30" aria-hidden="true"><path d="M3 2 L3 22.5 L8.6 17.6 L12.4 26 L15.9 24.4 L12.2 16.2 L19.4 15.8 Z" fill="#fff" stroke="#111425" stroke-width="1.6" stroke-linejoin="round"/></svg></div>
+    </div>
+    <div class="device" id="phone"><div class="screen"></div></div>
+  </div>
+  <div id="caps"></div>
+  <div class="note" id="note-low">Demo data</div>
+  <div class="note" id="note-high">Demo data</div>
+  <div id="hud"></div>
+</div>
+<script type="module" src="stage.js"></script>
+</body>
+</html>

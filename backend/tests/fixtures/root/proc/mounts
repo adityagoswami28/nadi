@@ -1,0 +1,8 @@
+tmpfs /run tmpfs rw,nosuid,nodev,size=3101500k,mode=755 0 0
+/dev/mapper/ubuntu--vg-ubuntu--lv / ext4 rw,relatime 0 0
+proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
+/dev/nvme0n1p2 /boot ext4 rw,relatime 0 0
+/dev/loop0 /snap/core24/1643 squashfs ro,nodev,relatime 0 0
+tmpfs /tmp tmpfs rw,nosuid,nodev 0 0
+/dev/nvme0n1p1 /boot/efi vfat rw,relatime 0 0
+overlay /var/lib/docker/rootfs/overlayfs/501ea overlay rw,relatime 0 0

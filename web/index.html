@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-level="ok" data-conn="connecting">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Nadi</title>
+<meta name="description" content="A read-only pulse reading of a home server.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f3ede1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Nadi">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="preload" href="fonts/figtree-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/fraunces-latin-opsz-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/fraunces-latin-wght-italic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/app.css">
+<script src="js/theme-boot.js"></script>
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#vitals">Skip to the vitals</a>
+
+<header class="topbar">
+  <div class="topbar-in">
+    <a class="wordmark" href="#/" aria-label="Nadi, home">
+      <svg class="wordmark-glyph" viewBox="0 0 28 24" width="28" height="24" aria-hidden="true">
+        <path d="M3 17.5c2.8 0 3-5.5 5.6-5.5s2.9 5.5 5.5 5.5 2.8-5.5 5.4-5.5 2.7 5.5 5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+        <circle class="wm-dot" cx="8.6" cy="6.6" r="1.7"/>
+        <circle class="wm-dot" cx="14" cy="5" r="1.7"/>
+        <circle class="wm-dot" cx="19.4" cy="6.6" r="1.7"/>
+      </svg>
+      <span class="wordmark-name">Nadi</span>
+    </a>
+    <div class="topbar-right">
+      <div class="live" id="live" role="status" aria-live="polite">
+        <span class="live-dot" aria-hidden="true"><i></i></span>
+        <span class="live-word" id="live-word">connecting</span>
+      </div>
+      <button class="icon-btn theme-toggle" id="theme-toggle" type="button" aria-label="Switch theme">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" class="theme-art">
+          <g class="sun-rays" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+            <path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.35 5.35l1.55 1.55M17.1 17.1l1.55 1.55M5.35 18.65l1.55-1.55M17.1 6.9l1.55-1.55"/>
+          </g>
+          <mask id="moon-mask">
+            <rect width="24" height="24" fill="#fff"/>
+            <circle class="moon-bite" cx="26" cy="4" r="6.2" fill="#000"/>
+          </mask>
+          <circle class="sun-core" cx="12" cy="12" r="4.6" fill="currentColor" mask="url(#moon-mask)"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+  <div class="conn-banner" id="conn-banner" hidden>
+    <span class="conn-banner-text" id="conn-banner-text"></span>
+  </div>
+</header>
+
+<main class="layout" id="top">
+  <section class="hero" aria-label="The pulse reading">
+    <div class="hero-sky" aria-hidden="true"></div>
+    <p class="greeting" id="greeting">Feeling for the pulse</p>
+
+    <div class="lotus-stage">
+      <div class="lotus-wrap" id="lotus-wrap">
+        <svg class="lotus" id="lotus" viewBox="-160 -160 320 320" role="img" aria-labelledby="lotus-title lotus-desc">
+          <title id="lotus-title">The lotus</title>
+          <desc id="lotus-desc">A lotus with one petal for each CPU thread. Waiting for the first reading.</desc>
+        </svg>
+      </div>
+      <p class="lotus-note" id="lotus-note">One petal for each CPU thread.</p>
+      <div class="ring-legend" id="ring-legend" role="group" aria-label="The three arcs around the lotus">
+        <a class="ring-key" href="#/memory" data-ring="memory"><span class="ring-key-icon" data-icon="memory"></span><span class="ring-key-name">Memory</span><b class="ring-key-val" data-slot="val">··</b></a>
+        <a class="ring-key" href="#/storage" data-ring="storage"><span class="ring-key-icon" data-icon="storage"></span><span class="ring-key-name">Storage</span><b class="ring-key-val" data-slot="val">··</b></a>
+        <a class="ring-key" href="#/battery" data-ring="battery"><span class="ring-key-icon" data-icon="battery"></span><span class="ring-key-name">Battery</span><b class="ring-key-val" data-slot="val">··</b></a>
+      </div>
+    </div>
+
+    <div class="verdict-block">
+      <div class="verdict-meta">
+        <p class="verdict-level" id="verdict-level"><span class="status-icon" id="verdict-icon"></span><span id="verdict-word">Listening</span></p>
+        <p class="awake" id="awake" hidden><span data-icon="sunrise" class="awake-icon"></span><span id="awake-text"></span></p>
+      </div>
+      <div class="verdict" id="verdict" aria-live="polite" aria-atomic="true">
+        <h1 class="verdict-headline" id="verdict-headline">One moment.</h1>
+        <p class="verdict-summary" id="verdict-summary">Finding the pulse of the server.</p>
+      </div>
+      <ul class="issues" id="issues" aria-label="What needs attention"></ul>
+      <div class="hero-extra" id="hero-extra"></div>
+    </div>
+  </section>
+
+  <div class="content">
+    <section class="vitals" id="vitals" aria-labelledby="vitals-title">
+      <header class="vitals-head">
+        <h2 class="kicker" id="vitals-title">The six vitals</h2>
+        <p class="vitals-hint">Tap one for its story</p>
+      </header>
+      <div class="tiles">
+        <a class="tile" href="#/cpu" data-vital="cpu">
+          <span class="tile-top"><span class="tile-icon" data-icon="cpu"></span><span class="tile-name">CPU</span><span class="tile-flag" data-slot="flag" hidden></span></span>
+          <span class="tile-value"><span data-slot="value">··</span><span class="tile-unit" data-slot="unit"></span></span>
+          <span class="tile-sub" data-slot="sub">&nbsp;</span>
+          <span class="tile-viz" data-slot="viz"></span>
+        </a>
+        <a class="tile" href="#/memory" data-vital="memory">
+          <span class="tile-top"><span class="tile-icon" data-icon="memory"></span><span class="tile-name">Memory</span><span class="tile-flag" data-slot="flag" hidden></span></span>
+          <span class="tile-value"><span data-slot="value">··</span><span class="tile-unit" data-slot="unit"></span></span>
+          <span class="tile-sub" data-slot="sub">&nbsp;</span>
+          <span class="tile-viz" data-slot="viz"></span>
+        </a>
+        <a class="tile" href="#/storage" data-vital="storage">
+          <span class="tile-top"><span class="tile-icon" data-icon="storage"></span><span class="tile-name">Storage</span><span class="tile-flag" data-slot="flag" hidden></span></span>
+          <span class="tile-value"><span data-slot="value">··</span><span class="tile-unit" data-slot="unit"></span></span>
+          <span class="tile-sub" data-slot="sub">&nbsp;</span>
+          <span class="tile-viz" data-slot="viz"></span>
+        </a>
+        <a class="tile" href="#/battery" data-vital="battery">
+          <span class="tile-top"><span class="tile-icon" data-icon="battery"></span><span class="tile-name">Battery</span><span class="tile-flag" data-slot="flag" hidden></span></span>
+          <span class="tile-value"><span data-slot="value">··</span><span class="tile-unit" data-slot="unit"></span></span>
+          <span class="tile-sub" data-slot="sub">&nbsp;</span>
+          <span class="tile-viz" data-slot="viz"></span>
+        </a>
+        <a class="tile" href="#/temperature" data-vital="temperature">
+          <span class="tile-top"><span class="tile-icon" data-icon="temperature"></span><span class="tile-name">Temperature</span><span class="tile-flag" data-slot="flag" hidden></span></span>
+          <span class="tile-value"><span data-slot="value">··</span><span class="tile-unit" data-slot="unit"></span></span>
+          <span class="tile-sub" data-slot="sub">&nbsp;</span>
+          <span class="tile-viz" data-slot="viz"></span>
+        </a>
+        <a class="tile" href="#/network" data-vital="network">
+          <span class="tile-top"><span class="tile-icon" data-icon="network"></span><span class="tile-name">Network</span><span class="tile-flag" data-slot="flag" hidden></span></span>
+          <span class="tile-value"><span data-slot="value">··</span><span class="tile-unit" data-slot="unit"></span></span>
+          <span class="tile-sub" data-slot="sub">&nbsp;</span>
+          <span class="tile-viz" data-slot="viz"></span>
+        </a>
+      </div>
+    </section>
+
+    <div class="sections" id="sections">
+      <div class="sections-col">
+        <section class="sec" id="sec-services" aria-labelledby="sec-services-title">
+          <header class="sec-head">
+            <span class="sec-art" data-art="lamp"></span>
+            <div><p class="kicker">Services</p><h2 class="sec-title" id="sec-services-title">What is running</h2></div>
+            <p class="sec-count" id="services-count"></p>
+          </header>
+          <ul class="card rows" id="services-list"></ul>
+        </section>
+
+        <section class="sec" id="sec-doors" aria-labelledby="sec-doors-title">
+          <header class="sec-head">
+            <span class="sec-art" data-art="arch"></span>
+            <div><p class="kicker">Doors</p><h2 class="sec-title" id="sec-doors-title">Ways in</h2></div>
+            <p class="sec-count" id="doors-count"></p>
+          </header>
+          <ul class="doors" id="doors-list"></ul>
+          <p class="doors-note"><span data-icon="keyboard" class="doors-note-icon"></span><span>And if every door ever fails: a keyboard and a screen plugged into the machine itself always work.</span></p>
+        </section>
+
+        <section class="sec" id="sec-journal" aria-labelledby="sec-journal-title">
+          <header class="sec-head">
+            <span class="sec-art" data-art="book"></span>
+            <div><p class="kicker">What happened</p><h2 class="sec-title" id="sec-journal-title">Journal</h2></div>
+          </header>
+          <div class="journal" id="journal"></div>
+        </section>
+      </div>
+
+      <div class="sections-col">
+        <section class="sec" id="sec-night" aria-labelledby="sec-night-title">
+          <header class="sec-head">
+            <span class="sec-art" data-art="moon"></span>
+            <div><p class="kicker">Jobs and updates</p><h2 class="sec-title" id="sec-night-title">Night shift</h2></div>
+          </header>
+          <ul class="card rows" id="jobs-list"></ul>
+          <div class="updates card" id="updates"></div>
+        </section>
+
+        <section class="sec" id="sec-busy" aria-labelledby="sec-busy-title">
+          <header class="sec-head">
+            <span class="sec-art" data-art="wheel"></span>
+            <div><p class="kicker">Programs</p><h2 class="sec-title" id="sec-busy-title">Busy right now</h2></div>
+            <div class="seg seg-small" role="group" aria-label="Sort programs by" id="busy-seg">
+              <button type="button" class="seg-btn" data-busy="cpu" aria-pressed="true">CPU</button>
+              <button type="button" class="seg-btn" data-busy="mem" aria-pressed="false">Memory</button>
+            </div>
+          </header>
+          <div class="card busy" id="busy"></div>
+        </section>
+
+        <section class="sec" id="sec-machine" aria-labelledby="sec-machine-title">
+          <header class="sec-head">
+            <span class="sec-art" data-art="laptop"></span>
+            <div><p class="kicker">Small print</p><h2 class="sec-title" id="sec-machine-title">The machine</h2></div>
+          </header>
+          <dl class="machine" id="machine"></dl>
+        </section>
+      </div>
+    </div>
+
+    <footer class="foot">
+      <div class="foot-theme">
+        <span class="foot-label" id="theme-label">Theme</span>
+        <div class="seg" role="group" aria-labelledby="theme-label" id="theme-seg">
+          <button type="button" class="seg-btn" data-theme-pref="auto" aria-pressed="true">Auto</button>
+          <button type="button" class="seg-btn" data-theme-pref="light" aria-pressed="false">Light</button>
+          <button type="button" class="seg-btn" data-theme-pref="dark" aria-pressed="false">Dark</button>
+        </div>
+      </div>
+      <p class="foot-colophon"><em>Nadi</em> <span lang="sa" class="foot-deva" aria-hidden="true">नाड़ी</span> is Sanskrit for pulse. A healer reads your health from it; this page does the same for the server.</p>
+      <p class="foot-small">It only looks, it never changes anything. <span id="foot-version"></span></p>
+    </footer>
+  </div>
+</main>
+
+<dialog class="sheet" id="detail" aria-labelledby="sheet-title">
+  <div class="sheet-in">
+    <div class="sheet-grab" id="sheet-grab" aria-hidden="true"><i></i></div>
+    <header class="sheet-head" id="sheet-head">
+      <span class="sheet-icon" id="sheet-icon"></span>
+      <h2 class="sheet-title" id="sheet-title" tabindex="-1">Detail</h2>
+      <button class="icon-btn sheet-close" id="sheet-close" type="button" aria-label="Close">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body" id="sheet-body"></div>
+  </div>
+</dialog>
+
+<noscript><p class="noscript">Nadi needs JavaScript to read the pulse.</p></noscript>
+</body>
+</html>

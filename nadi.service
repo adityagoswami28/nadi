@@ -1,0 +1,91 @@
+# Nadi: a read-only health page for a home server.
+#
+# A systemd *user* unit: it runs as your own user, never as root, and installing it needs
+# no sudo. It lives in ~/.config/systemd/user/nadi.service; `deploy.sh` puts it there.
+# It starts at boot only if "lingering" is on for your user (`loginctl enable-linger`):
+# that makes your user's services start without anyone logging in.
+#
+# %h below is your home folder. Nothing in this file is about one server: the addresses
+# Nadi listens on and the things it watches all come from the settings file.
+
+[Unit]
+Description=Nadi (server health page)
+# Never give up restarting. With the default limit systemd stops trying after 5 quick
+# failures, and a boot can produce those before the network is ready.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/nadi/backend
+# Needs Python 3.11 or newer (the settings file is TOML, which Python reads by itself since 3.11).
+ExecStart=/usr/bin/python3 -m nadi
+
+# The settings file: where Nadi listens ([server] bind and port) and what it watches.
+# There is no address in this unit on purpose. Without that file Nadi listens on the
+# machine's own loopback address only, so a missing file can never open it to a network.
+# An address in the file that does not exist yet at boot (a Tailscale address before
+# Tailscale is up) is fine: Nadi keeps trying it every few seconds.
+Environment=NADI_CONFIG=%h/nadi/nadi.toml
+Environment=NADI_WEB=%h/nadi/web
+Environment=NADI_DATA=%h/nadi/data
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+Restart=always
+RestartSec=5
+TimeoutStopSec=10
+SyslogIdentifier=nadi
+
+# --- Limits: a bug in Nadi must never hurt the server ---------------------------------
+Nice=10
+# Half of one CPU thread at most.
+CPUQuota=50%
+# Killed (and restarted) at 256 MB. MemorySwapMax=0 stops it spilling into swap instead.
+MemoryMax=256M
+MemorySwapMax=0
+# Processes + threads, so a runaway loop cannot fork-bomb.
+TasksMax=128
+# If the server runs out of memory, the kernel picks Nadi before the things you care about.
+OOMScoreAdjust=500
+LimitCORE=0
+# Files it creates (the SQLite history) are readable by your user only.
+UMask=0077
+
+# --- Sandboxing -----------------------------------------------------------------------
+# Only options that were tested under a systemd user manager (systemd 259) and shown to
+# both take effect and leave Nadi's readings working: /proc, /sys, systemctl (user and
+# system), tailscale status, ping, du ~, ss, iw, journalctl, SQLite.
+#
+# No new privileges through setuid or file capabilities. ping still works where the kernel
+# lets any user open an ICMP socket (net.ipv4.ping_group_range covers everyone, which is
+# the default on current distributions).
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# Memory can't be both writable and executable (blocks injected code).
+MemoryDenyWriteExecute=yes
+# Only the system calls a normal service needs; anything else gets "not permitted".
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+# Internet sockets, local sockets (D-Bus, tailscaled) and netlink (iw, ss, ip). Nothing else.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+# To test another option before adding it, run a real command under it in a throwaway unit:
+#   systemd-run --user --wait --pipe -p SomeOption=yes /usr/bin/ping -c1 <your router>
+# and check both that the command works and that the option changed something.
+#
+# Deliberately NOT here (each one tested that way):
+#  - ProtectSystem, ProtectHome, PrivateTmp, ReadOnlyPaths, InaccessiblePaths, ProtectProc,
+#    ProtectKernelTunables, ProtectControlGroups, ProtectHostname, PrivateIPC: a user
+#    manager could not make the mount namespace they need. systemd accepts them and then
+#    silently does nothing, which is worse than not having them.
+#  - PrivateUsers (and the options above, which switch it on): every process not owned by
+#    your user shows up as "nobody", which would break the process list.
+#  - CapabilityBoundingSet, PrivateDevices, ProtectKernelModules, ProtectKernelLogs,
+#    ProtectClock: the unit fails to start (218/CAPABILITIES).
+#  - IPAddressDeny, SocketBindDeny, RestrictNetworkInterfaces, DevicePolicy: need root; ignored.
+
+[Install]
+WantedBy=default.target

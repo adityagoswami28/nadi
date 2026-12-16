@@ -587,27 +587,53 @@ class NetCollector:
         return self.ip_lookup(self.iface) if self.iface else None
 
 
-def parse_listeners(*texts):
-    """/proc/net/tcp and tcp6 -> the set of TCP ports something is listening on."""
-    ports = set()
+def parse_listen_sockets(*texts):
+    """/proc/net/tcp and tcp6 -> every listening TCP socket as (port, uid, inode).
+
+    `uid` is the account the socket belongs to and `inode` the number the kernel gives the
+    socket itself: a process that holds it shows it as `socket:[inode]` among its open
+    files. Either is None when the line does not carry it. The doors only need the ports;
+    the demos (demos.py) need all three, and one read serves both.
+    """
+    found = []
     for text in texts:
         for line in (text or "").split("\n")[1:]:
             parts = line.split()
             if len(parts) < 4 or parts[3] != "0A":   # 0A = LISTEN
                 continue
             try:
-                ports.add(int(parts[1].rsplit(":", 1)[1], 16))
+                port = int(parts[1].rsplit(":", 1)[1], 16)
             except (IndexError, ValueError):
                 continue
-    return ports
+            uid = inode = None
+            if len(parts) > 9 and _plain_number(parts[7]) and _plain_number(parts[9]):
+                uid, inode = int(parts[7]), int(parts[9])
+            found.append((port, uid, inode))
+    return found
 
 
-def read_listeners(root):
+def _plain_number(text):
+    # isdigit alone would let through digits of other scripts, which int() also reads.
+    return text.isascii() and text.isdigit() and len(text) <= 20
+
+
+def parse_listeners(*texts):
+    """/proc/net/tcp and tcp6 -> the set of TCP ports something is listening on."""
+    return {port for port, _uid, _inode in parse_listen_sockets(*texts)}
+
+
+def read_listen_sockets(root):
+    """Every listening TCP socket as (port, uid, inode), or None when the kernel's lists can't be read."""
     tcp = root.all_text("/proc/net/tcp")
     tcp6 = root.all_text("/proc/net/tcp6")
     if tcp is None and tcp6 is None:
         return None
-    return parse_listeners(tcp, tcp6)
+    return parse_listen_sockets(tcp, tcp6)
+
+
+def read_listeners(root):
+    sockets = read_listen_sockets(root)
+    return None if sockets is None else {port for port, _uid, _inode in sockets}
 
 
 # ---------------------------------------------------------------- disks

@@ -133,11 +133,14 @@ export function dayDiff(ts, now = Date.now() / 1000) {
   return dayIndex(ts) - dayIndex(now);
 }
 
-/** "just now", "5 min ago", "2 h ago", "yesterday", "3 d ago", "2 Dec". */
+/**
+ * "just now", "5 min ago", "2 h ago", "3 d ago", "2 Dec". Only for things that have happened: a
+ * moment that seems to lie ahead means the server's clock and this one disagree by a little, and
+ * it reads "just now" too (never "in 0 s").
+ */
 export function ago(ts, now = Date.now() / 1000) {
   if (!isNum(ts)) return null;
   const s = now - ts;
-  if (s < 0) return "in " + duration(-s);
   if (s < 50) return "just now";
   if (s < 3600) return Math.max(1, Math.round(s / 60)) + " min ago";
   if (s < 86400) return Math.round(s / 3600) + " h ago";

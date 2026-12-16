@@ -3,14 +3,15 @@
 
 import { $, $$, h, clear, setText, setStyle, changed, reducedMotion } from "./dom.js";
 import {
-  isNum, num, pct, temp, bytes, bytesOf, bytesParts, rate, rateParts, duration, ago, when, clockSpeed, clamp, BLANK,
+  isNum, num, pct, temp, bytes, bytesOf, bytesParts, rate, rateParts, duration, ago, when, dateShort, clockSpeed, clamp, BLANK,
 } from "./format.js";
-import { icon, levelIcon } from "./icons.js";
+import { icon, levelIcon, LEVEL_WORD } from "./icons.js";
 import { createChart, createMeter, UNITS } from "./charts.js";
 import { state, live, fetchHistory, mainDisk } from "./store.js";
 import {
-  VITALS, VITAL_NAME, readVitals, memLevel, diskLevel, batteryLevel, tempLevel, effortWord, batteryWords,
+  VITALS, VITAL_NAME, readVitals, marks, swapLevel, diskLevel, healthLevel, batteryLevel, tempLevel, effortWord, batteryWords,
 } from "./vitals.js";
+import { diskOutlook, batteryOutlook } from "./outlook.js";
 import { procList } from "./sections.js";
 import { heatColor, coverLotus } from "./lotus.js";
 
@@ -24,8 +25,12 @@ let cameFromApp = false;
 let lastFocus = null;
 let userRange = null;          // the range the user picked, remembered while the page is open; null = each chart chooses
 const AUTO_RANGES = ["24h", "1h", "live"];   // a chart with almost no history opens on a shorter range that has a line to show
+const SLOW_RANGES = ["30d", "7d", "24h", "1h", "live"];   // the same for a reading that moves over weeks, like a disk filling
 const MIN_COVER = 0.12;        // "almost no history": fewer than this share of the range's points have a reading
+const AHEAD_SHARE = 1 / 3;     // an outlook looks a third of the range ahead, so the readings keep three quarters of the width
 let closeTimer = 0;
+let openedAt = 0;              // when the sheet began to slide in: what draws itself waits until it has arrived
+const SHEET_MS = 360;
 
 // ---------------------------------------------------------------- small builders
 
@@ -95,6 +100,35 @@ function heroFigure() {
   return { el, value, unit, sub, set(v, u, s) { setText(value, v ?? BLANK); setText(unit, v == null ? "" : u); setText(sub, s || ""); } };
 }
 
+/**
+ * The outlook: where a reading is heading, in a sentence, and what that rests on. Quiet while the
+ * day is far off; it takes the level's colour, icon and word when the day is near.
+ */
+function outlookPanel() {
+  const mark = h("span", { class: "outlook-icon" });
+  const word = h("span", { class: "kicker outlook-word" });
+  const lead = h("p", { class: "outlook-lead" });
+  const more = h("p", { class: "outlook-more" });
+  const el = h("div", { class: "outlook", hidden: true }, h("p", { class: "outlook-head" }, mark, word), lead, more);
+  return {
+    el,
+    /** o: what diskOutlook() or batteryOutlook() gave, or null for "nothing to say". */
+    set(o) {
+      el.hidden = !o || !o.lead;
+      if (el.hidden) return;
+      const level = o.near && o.level ? o.level : "ok";
+      if (changed(mark, level)) {
+        el.dataset.level = level;
+        mark.replaceChildren(level === "ok" ? icon("chart") : levelIcon(level));
+        setText(word, level === "ok" ? "The outlook" : `${LEVEL_WORD[level]} · the outlook`);
+      }
+      setText(lead, o.lead);
+      setText(more, o.more || "");
+      more.hidden = !o.more;
+    },
+  };
+}
+
 function seg(label, options, selected, onPick, cls = "") {
   const el = h("div", { class: ("seg " + cls).trim(), role: "group", "aria-label": label });
   const btns = options.map(([value, text]) => {
@@ -126,13 +160,19 @@ function startNote(ts, step = 0) {
 // ---------------------------------------------------------------- the chart card
 
 /**
- * views: [{ id, label, name, unit, series: [{ key, label, color, kind, area }], thresholds, showThresholds }]
+ * views: [{ id, label, name, unit, series: [{ key, label, color, kind, area }], thresholds, showThresholds,
+ *           ranges, outlook }]
  * One row of controls above the chart scopes everything in the card.
+ * ranges: where this view opens while nobody has picked a range (default: the last day first).
+ * outlook(): { key, perDay, lo, hi, label, endLabel, say } to continue a line in dashes on the 30 day
+ * range, or null.
  */
 function chartCard(views) {
   let view = views[0];
-  let range = userRange || AUTO_RANGES[0];
+  const autoRanges = () => view.ranges || AUTO_RANGES;
+  let range = userRange || autoRanges()[0];
   let tableOn = false;
+  let legendOn = false;          // the plot has more than one kind of line to tell apart
   let abort = null;
   let timer = 0;
   let lastHist = null;
@@ -148,12 +188,20 @@ function chartCard(views) {
     tableOn = !tableOn;
     tableBtn.setAttribute("aria-pressed", String(tableOn));
     chart.showTable(tableOn);
+    legend.hidden = tableOn || !legendOn;      // a key to the lines belongs to the drawing, not to the table
   });
 
   const rangeSeg = seg("Time range", RANGES, range, (r) => { range = r; userRange = r; load(); }, "seg-range");
   const controls = h("div", { class: "chart-controls" },
     views.length > 1
-      ? seg("What to plot", views.map((v) => [v.id, v.label]), view.id, (id) => { view = views.find((v) => v.id === id); title.textContent = view.name; apply(lastHist, false); load(); }, "seg-views")
+      ? seg("What to plot", views.map((v) => [v.id, v.label]), view.id, (id) => {
+        view = views.find((v) => v.id === id);
+        title.textContent = view.name;
+        // nobody picked a range yet: each view opens on the one that suits it
+        if (userRange === null && range !== autoRanges()[0]) { range = autoRanges()[0]; rangeSeg.select(range); lastHist = null; load(true); return; }
+        apply(lastHist, false);
+        load();
+      }, "seg-views")
       : null,
     h("div", { class: "chart-controls-row" },
       rangeSeg,
@@ -161,8 +209,12 @@ function chartCard(views) {
 
   const el = h("figure", { class: "chart-card" }, controls, h("div", { class: "chart-headline" }, title, legend), host, h("figcaption", null, caption));
 
+  // what the chart draws besides the history: it changes with a snapshot, not with the history
+  const extras = () => [typeof view.outlook === "function" ? view.outlook() : null, typeof view.thresholds === "function" ? view.thresholds() : null];
+
   function apply(hist, loading) {
     if (dead) return;
+    changed(host, extras());
     const t = Array.isArray(hist?.t) ? hist.t : [];
     const series = view.series.map((def) => {
       const raw = hist?.series?.[def.key];
@@ -170,17 +222,28 @@ function chartCard(views) {
       while (values.length < t.length) values.push(null);
       return { ...def, values };
     });
+    // the outlook belongs to the long view only: over a day or an hour its slope is too small to see
+    const shownRange = hist?.range || range;
+    let outlook = shownRange === "30d" && !loading && typeof view.outlook === "function" ? view.outlook() : null;
+    if (outlook) {
+      const span = t.length > 1 ? t[t.length - 1] - t[0] : 0;
+      outlook = { ...outlook, ahead: span * AHEAD_SHARE, wait: Math.max(0, openedAt + SHEET_MS - performance.now()) };
+      if (!(span > 0)) outlook = null;
+    }
     chart.set({
-      t, step: hist?.step_s, range: hist?.range || range, series, unit: view.unit,
+      t, step: hist?.step_s, range: shownRange, series, unit: view.unit,
       thresholds: typeof view.thresholds === "function" ? view.thresholds() : view.thresholds || [],
-      showThresholds: view.showThresholds, name: view.name, loading, startNote,
+      showThresholds: view.showThresholds, name: view.name, loading, startNote, outlook,
     });
     const shown = series.filter((se) => se.values.some(isNum));
+    const lookFor = outlook ? shown.find((se) => se.key === outlook.key) : null;
     clear(legend);
-    legend.hidden = shown.length < 2;
+    legendOn = shown.length + (lookFor ? 1 : 0) >= 2;
+    legend.hidden = tableOn || !legendOn;
     for (const se of shown) {
       legend.append(h("li", null, h("i", { class: "legend-key c-" + se.color + (se.kind === "peak" ? " is-peak" : "") }), h("span", { text: se.label })));
     }
+    if (lookFor) legend.append(h("li", null, h("i", { class: "legend-key is-dashed c-" + lookFor.color }), h("span", { text: outlook.label || "Outlook" })));
     // a gap is a hole between two readings; an empty start is explained in the plot itself
     let hasGap = false;
     if (shown.length) {
@@ -225,7 +288,8 @@ function chartCard(views) {
     try {
       const hist = await fetchHistory(wanted, { signal: abort.signal });
       if (dead || wanted !== range) return;
-      const shorter = AUTO_RANGES[AUTO_RANGES.indexOf(wanted) + 1];
+      const at = autoRanges().indexOf(wanted);
+      const shorter = at >= 0 ? autoRanges()[at + 1] : null;
       if (auto && userRange === null && shorter && cover(hist) < MIN_COVER) {
         range = shorter;
         rangeSeg.select(shorter);
@@ -246,6 +310,8 @@ function chartCard(views) {
   return {
     el,
     onTick() { if (range === "live" && !dead) { lastHist = { range: "live", step_s: 2, t: live.t, series: live.series }; apply(lastHist, false); } },
+    /** A new snapshot may bring a new forecast or new marks: draw again only when it did. */
+    sync() { if (!dead && lastHist && changed(host, extras())) apply(lastHist, false); },
     destroy() { dead = true; clearTimeout(timer); abort?.abort(); chart.destroy(); },
   };
 }
@@ -343,6 +409,7 @@ function buildCpu(root) {
       void isSnapshot;
     },
     onTick: card.onTick,
+    sync: card.sync,
     destroy: card.destroy,
   };
 }
@@ -354,7 +421,8 @@ function buildMemory(root) {
   const card = chartCard([{
     id: "mem", label: "Memory", name: "Memory in use", unit: UNITS.pct,
     series: [{ key: "mem_pct", label: "Memory", color: "s1" }, { key: "swap_pct", label: "Swap", color: "s2" }],
-    thresholds: [{ v: 85, label: "watch 85%" }, { v: 92, label: "warn 92%" }],
+    // the verdict watches what is still available; on a chart of what is in use that is the other end
+    thresholds: () => { const [watch, warn] = marks().mem_available; return [{ v: 100 - watch, label: `watch ${pct(100 - watch, 1)}` }, { v: 100 - warn, label: `warn ${pct(100 - warn, 1)}` }]; },
   }]);
 
   const segUsed = h("i", { class: "split-seg c-s1" }), segCache = h("i", { class: "split-seg c-s2" }), segFree = h("i", { class: "split-seg c-free" });
@@ -371,7 +439,7 @@ function buildMemory(root) {
   const avail = fact("Available");
   const swap = meterRow("Swap");
   const procsBox = h("div", { class: "d-procs" });
-  const availPara = livePara("Nadi nudges you when less than 15% is available.");
+  const availPara = livePara();
 
   root.append(hero.el, card.el,
     block("Where it goes", split, h("ul", { class: "split-list" }, rUsed.el, rCache.el, rFree.el), facts(avail)),
@@ -400,8 +468,9 @@ function buildMemory(root) {
       setText(rCache.val, bytes(cache) || "No reading"); setText(rCache.share, cache !== null && ok ? pct(share(cache)) : "");
       setText(rFree.val, bytes(free) || "No reading"); setText(rFree.share, free !== null && ok ? pct(share(free)) : "");
       avail.set(isNum(available) ? `${bytes(available)}${ok ? " · " + pct(share(available)) : ""}` : null, "Cache plus free: what a new program could get right now.");
-      availPara.say(ok && isNum(available) ? `Right now ${pct(share(available))} is available. Nadi nudges you when less than 15% is.` : "Nadi nudges you when less than 15% is available.");
-      const sl = isNum(m.swap_pct) ? (m.swap_pct >= 80 ? "warn" : m.swap_pct >= 50 ? "watch" : "ok") : "ok";
+      const nudge = pct(marks(st).mem_available[0], 1);
+      availPara.say(ok && isNum(available) ? `Right now ${pct(share(available))} is available. Nadi nudges you when less than ${nudge} is.` : `Nadi nudges you when less than ${nudge} is available.`);
+      const sl = swapLevel(m.swap_pct, marks(st));
       if (m.swap_total === 0) swap.set(0, "ok", "None", "This machine has no swap space set up.");
       else swap.set(m.swap_pct, sl, isNum(m.swap_pct) ? pct(m.swap_pct, 1) : null, bytesOf(m.swap_used, m.swap_total) ? bytesOf(m.swap_used, m.swap_total) + " used" : "");
 
@@ -410,9 +479,9 @@ function buildMemory(root) {
         clear(procsBox);
         procsBox.append(list.length ? procList(list, "mem") : h("p", { class: "row-empty", text: "No list of programs right now." }));
       }
-      void memLevel;
     },
     onTick: card.onTick,
+    sync: card.sync,
     destroy: card.destroy,
   };
 }
@@ -425,7 +494,15 @@ function buildStorage(root) {
     {
       id: "space", label: "Space", name: "How full the main disk is", unit: UNITS.pct,
       series: [{ key: "disk_pct", label: "Main disk", color: "s1" }],
-      thresholds: [{ v: 80, label: "watch 80%" }, { v: 90, label: "warn 90%" }, { v: 95, label: "critical 95%" }],
+      thresholds: () => { const [watch, warn, crit] = marks().disk_used; return [{ v: watch, label: `watch ${pct(watch, 1)}` }, { v: warn, label: `warn ${pct(warn, 1)}` }, { v: crit, label: `critical ${pct(crit, 1)}` }]; },
+      // a disk fills over weeks: open on the month, where the line and where it is heading can be seen
+      ranges: SLOW_RANGES,
+      outlook: () => {
+        const o = diskOutlook();
+        if (!o || !isNum(o.perDayPct)) return null;
+        const full = state.forecast?.disk?.full_ts;
+        return { key: "disk_pct", perDay: o.perDayPct, lo: 0, hi: 100, label: "Outlook", endLabel: isNum(full) ? "full " + dateShort(full) : "full", say: o.lead };
+      },
     },
     {
       id: "io", label: "Activity", name: "Reading and writing", unit: UNITS.rate,
@@ -437,9 +514,10 @@ function buildStorage(root) {
   const rd = fact("Reading now"), wr = fact("Writing now");
   const model = fact("The SSD"), ssdTemp = fact("Its temperature");
   const driveBlock = block("The drive", facts(model, ssdTemp));
-  const partsPara = livePara(), roomPara = livePara("Nadi nudges you at 80% full, because a full disk stops backups and updates from working.");
+  const partsPara = livePara(), roomPara = livePara();
+  const outlook = outlookPanel();
 
-  root.append(hero.el, card.el,
+  root.append(hero.el, outlook.el, card.el,
     block("Disks", disksBox),
     block("What is taking the space", foldersBox),
     block("Right now", facts(rd, wr)),
@@ -454,6 +532,7 @@ function buildStorage(root) {
     update(st) {
       const main = mainDisk(st);
       hero.set(num(main?.pct), "%", main ? [bytesOf(main.used, main.total) ? bytesOf(main.used, main.total) + " used" : null, isNum(main.free) ? bytes(main.free) + " free" : null].filter(Boolean).join(" · ") || "No reading" : "No disk found");
+      outlook.set(main ? diskOutlook(st) : null);
 
       const disks = (Array.isArray(st.disks) ? st.disks : []).filter(Boolean);
       if (changed(disksBox, disks.map((d) => [d.mount, d.label]))) {
@@ -466,14 +545,16 @@ function buildStorage(root) {
         });
         if (!disks.length) disksBox.append(h("p", { class: "row-empty", text: "No disks reported." }));
       }
-      disks.forEach((d, i) => diskRows[i]?.set(d.pct, diskLevel(d.pct), pct(d.pct, 1), bytesOf(d.used, d.total) ? bytesOf(d.used, d.total) + " used" : ""));
+      const th = marks(st);
+      disks.forEach((d, i) => diskRows[i]?.set(d.pct, diskLevel(d.pct, th), pct(d.pct, 1), bytesOf(d.used, d.total) ? bytesOf(d.used, d.total) + " used" : ""));
 
       const starters = disks.filter((d) => d.mount === "/boot" || d.mount === "/boot/efi").map((d) => `"${d.label || d.mount}"`);
       partsPara.say(starters.length === 2 ? `The small ${starters[0]} and ${starters[1]} parts only hold what the machine needs to start. They barely change.`
         : starters.length === 1 ? `The small ${starters[0]} part only holds what the machine needs to start. It barely changes.`
         : disks.length > 1 ? "Each row under \"Disks\" is one disk, or one part of a disk, that holds files." : "");
-      roomPara.say((!isNum(main?.pct) ? "" : main.pct < 60 ? "There is plenty of room now. " : main.pct < 80 ? "There is still room. " : "The main disk is filling up. ")
-        + "Nadi nudges you at 80% full, because a full disk stops backups and updates from working.");
+      const watchAt = th.disk_used[0];
+      roomPara.say((!isNum(main?.pct) ? "" : main.pct < watchAt * 0.75 ? "There is plenty of room now. " : main.pct < watchAt ? "There is still room. " : "The main disk is filling up. ")
+        + `Nadi nudges you at ${pct(watchAt, 1)} full, because a full disk stops backups and updates from working.`);
 
       const f = st.folders || {};
       const items = (Array.isArray(f.items) ? f.items : []).filter((x) => x && isNum(x.bytes)).sort((a, b) => b.bytes - a.bytes).slice(0, 8);
@@ -504,6 +585,7 @@ function buildStorage(root) {
       ssdTemp.set(temp(nv.temp_c, 1), isNum(nv.warn_c) ? `It slows itself down at ${temp(nv.warn_c, 1)} to stay safe.` : "");
     },
     onTick: card.onTick,
+    sync: card.sync,
     destroy: card.destroy,
   };
 }
@@ -516,14 +598,15 @@ function buildBattery(root) {
   const card = chartCard([{
     id: "batt", label: "Charge", name: "Battery charge", unit: UNITS.pct,
     series: [{ key: "batt_pct", label: "Charge", color: "s1" }],
-    thresholds: [{ v: 20, label: "critical below 20% on battery" }],
+    thresholds: () => { const low = marks().battery_low; return [{ v: low, label: `critical below ${pct(low, 1)} on battery` }]; },
   }]);
   const source = fact("Power source"), draw = fact("Power flow"), cycles = fact("Charge cycles"), volts = fact("Voltage");
   const health = meterRow("Health against new");
   const none = h("p", { class: "d-empty", hidden: true, text: "No battery was found. Without one, a power cut would switch the server off at once." });
 
   const upsBlock = block("The built-in UPS", facts(source, draw));
-  const wearBlock = block("Wear", health.el, facts(cycles, volts));
+  const wear = outlookPanel();
+  const wearBlock = block("Wear", health.el, wear.el, facts(cycles, volts));
   const ownPara = livePara(), morePara = livePara();
 
   root.append(hero.el, banner, none, card.el, upsBlock, wearBlock,
@@ -539,7 +622,7 @@ function buildBattery(root) {
         ? "This server has one built in: its own battery. Sitting at 100% all day wears a battery slowly, so the health number drifts down over the years. That is normal and expected."
         : "Nadi found no battery in this machine. Whether it starts again by itself when the power returns is a setting in the machine's firmware, often called \"restore on AC power loss\".");
       morePara.say(present
-        ? "Under 70% health it is worth thinking about a new one. Running on battery always raises a warning, so you know the charger needs a look."
+        ? `Under ${pct(marks(st).battery_health, 1)} health it is worth thinking about a new one. Running on battery always raises a warning, so you know the charger needs a look.`
         : "A separate UPS box between the wall socket and the server would cover short power cuts. Nadi cannot read one, so this view stays empty even if you have one.");
       const onBattery = present && (b.on_ac === false || b.status === "Discharging");
       hero.set(present ? num(b.pct) : null, "%", onBattery ? "Running on battery" : batteryWords(b));
@@ -560,13 +643,15 @@ function buildBattery(root) {
       source.set(!present ? null : onBattery ? "The battery" : "Wall power", !present ? "" : onBattery ? (ch && ch.online === false ? "The charger is not connected or not giving power." : "") : chBits ? `Charger: ${chBits}.` : "");
       draw.set(isNum(b?.power_w) ? num(b.power_w, 1) + " W" : null,
         isNum(b?.power_w) ? (onBattery ? "Flowing out of the battery." : "Flowing into the battery.") : present && !onBattery ? "Many batteries report no flow while they are full and plugged in." : "");
-      const hl = isNum(b?.health_pct) ? (b.health_pct < 70 ? "watch" : "ok") : "ok";
+      const hl = healthLevel(b?.health_pct, marks(st));
+      wear.set(present ? batteryOutlook(st) : null);
       health.set(b?.health_pct, hl, isNum(b?.health_pct) ? pct(b.health_pct, 1) : null,
         isNum(b?.energy_full_wh) && isNum(b?.design_wh) ? `Holds ${num(b.energy_full_wh, 1)} Wh of the ${num(b.design_wh, 1)} Wh it was built for` : "");
       cycles.set(isNum(b?.cycles) ? num(b.cycles) : null, isNum(b?.cycles) ? "Full charges' worth of use so far. Laptop batteries are built for several hundred." : "");
       volts.set(isNum(b?.voltage_v) ? num(b.voltage_v, 2) + " V" : null);
     },
     onTick: card.onTick,
+    sync: card.sync,
     destroy: card.destroy,
   };
 }
@@ -586,14 +671,14 @@ function buildTemperature(root) {
     {
       id: "cpu", label: "CPU", name: "CPU temperature", unit: UNITS.temp, showThresholds: true,
       series: [{ key: "temp_c", label: "Average", color: "s1" }, { key: "temp_c_max", label: "Peak", color: "s1", kind: "peak" }],
-      thresholds: [{ v: 80, label: "watch: 80° for 2 min" }, { v: 90, label: "warn: 90° for 2 min" }, { v: 97, label: "critical: 97° for 10 s" }],
+      thresholds: () => { const [watch, warn, crit] = marks().cpu_temp; return [{ v: watch, label: `watch: ${num(watch, 1)}° for 2 min` }, { v: warn, label: `warn: ${num(warn, 1)}° for 2 min` }, { v: crit, label: `critical: ${num(crit, 1)}° for 10 s` }]; },
       absent: () => (state.ts !== undefined && !isNum(state.temps?.cpu_c)
         ? "The CPU's temperature sensor is not answering, so this chart stays empty. Virtual machines often have none." : ""),
     },
     {
       id: "ssd", label: "SSD", name: "SSD temperature", unit: UNITS.temp, showThresholds: true,
       series: [{ key: "ssd_c", label: "SSD", color: "s1" }],
-      thresholds: [{ v: 70, label: "watch 70°" }, { v: 78, label: "warn 78°" }, { v: 83, label: "critical 83°" }],
+      thresholds: () => { const [watch, warn, crit] = marks().ssd_temp; return [{ v: watch, label: `watch ${num(watch, 1)}°` }, { v: warn, label: `warn ${num(warn, 1)}°` }, { v: crit, label: `critical ${num(crit, 1)}°` }]; },
       absent: () => (state.ts !== undefined && !isNum(state.nvme?.temp_c) && !(state.temps?.sensors || []).some((x) => x?.key === "ssd")
         ? "No SSD in this machine reports its temperature, so this chart stays empty." : ""),
     },
@@ -609,7 +694,7 @@ function buildTemperature(root) {
   const fansBox = h("div", { class: "fans" });
   let sensorRows = [], coreEls = [], fanEls = [];
   const limitPara = livePara("Chips make heat when they work. A CPU is built to run hot, and it slows itself down before its limit to stay safe. It cannot cook itself.");
-  const fansPara = livePara();
+  const fansPara = livePara(), marksPara = livePara();
 
   root.append(hero.el, card.el,
     block("Each part against its limit", sensorsBox),
@@ -618,7 +703,7 @@ function buildTemperature(root) {
     plainWords(
       limitPara,
       "Short spikes are normal, on many laptop chips even into the 90s. A chip that sprints flashes hot for a second or two, then drops straight back, often before any fan starts. That is why the Peak line can sit far above the Average line while all is well.",
-      "What matters is heat that stays. Nadi nudges you at 80 °C held for 2 minutes, warns at 90 °C held for 2 minutes, and calls it serious at 97 °C held for 10 seconds.",
+      marksPara,
       fansPara));
 
   return {
@@ -628,6 +713,8 @@ function buildTemperature(root) {
       void fl;
       hero.set(num(t.cpu_c), "°C", isNum(t.cpu_c) ? ["The CPU", isNum(t.cpu_crit_c) ? `limit ${temp(t.cpu_crit_c)}` : null].filter(Boolean).join(" · ") : "The CPU sensor did not answer");
 
+      const [watchC, warnC, critC] = marks(st).cpu_temp;
+      marksPara.say(`What matters is heat that stays. Nadi nudges you at ${temp(watchC, 1)} held for 2 minutes, warns at ${temp(warnC, 1)} held for 2 minutes, and calls it serious at ${temp(critC, 1)} held for 10 seconds.`);
       limitPara.say(isNum(t.cpu_crit_c)
         ? `Chips make heat when they work. This CPU is built to run up to ${temp(t.cpu_crit_c)}, and it slows itself down before that to stay safe. It cannot cook itself.`
         : "Chips make heat when they work. A CPU is built to run hot, and it slows itself down before its limit to stay safe. It cannot cook itself.");
@@ -692,6 +779,7 @@ function buildTemperature(root) {
       });
     },
     onTick: card.onTick,
+    sync: card.sync,
     destroy: card.destroy,
   };
 }
@@ -804,6 +892,7 @@ function buildNetwork(root) {
       }
     },
     onTick: card.onTick,
+    sync: card.sync,
     destroy: card.destroy,
   };
 }
@@ -832,6 +921,7 @@ function open(name) {
   current = { name, ...built };
   if (state.ts !== undefined) current.update(state, true);
   if (!dialog.open) {
+    openedAt = performance.now();
     lastFocus = document.activeElement;
     dialog.showModal();
     document.documentElement.classList.add("sheet-open");
@@ -929,6 +1019,7 @@ export function initDetail() {
 export function renderDetail(st, isSnapshot) {
   if (!current) return;
   current.update(st, isSnapshot);
+  if (isSnapshot) current.sync?.();
   current.onTick?.();
 }
 

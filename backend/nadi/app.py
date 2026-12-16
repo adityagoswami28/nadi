@@ -15,7 +15,7 @@ import os
 import threading
 import time
 
-from . import VERSION, collect, events, rules, slow
+from . import VERSION, actions, alerts, collect, demos, events, forecast, rules, slow, uptime
 from .store import History, SERIES
 from .util import safe
 
@@ -140,6 +140,17 @@ class App:
         self.rule_state = {"since": self._saved_since(saved, safe("saved", lambda: store.get("last_seen")))}
         self.tracker = events.Tracker(saved)
         self.max_age_h = {j["key"]: j["max_age_h"] for j in watch["jobs"] if j.get("max_age_h")}
+        self.marks = watch.get("thresholds") or rules.check_thresholds(None)
+        self.alerter = alerts.Alerter(watch.get("alerts") or alerts.check_settings(None), self.host.get("name"),
+                                      memory=store)
+        self.agent = actions.Agent(watch.get("actions") or actions.check_settings(None), store,
+                                   port=settings.port, name=getattr(settings, "name", None), watch=watch,
+                                   on_event=self.reload_events)
+        # The list of demo servers and its stop button. Without [actions.demos] it holds an
+        # empty list and nothing of it ever runs.
+        self.demos = demos.Demos(watch.get("actions") or actions.check_settings(None), store, root,
+                                 port=settings.port, on_event=self.reload_events,
+                                 watched=[s["unit"] for s in watch["services"] if s["scope"] == "user"])
         self.events = []
         self.slow_ready = threading.Event()
         self.started_mono = time.monotonic()
@@ -165,7 +176,8 @@ class App:
         self.slow = {
             "services": [slow.service_from_props(s, None) if s["scope"] != "probe" else
                          {"key": s["key"], "label": s["label"], "what": s.get("what", ""), "scope": "probe",
-                          "state": None, "ok": None, "since": None, "mem": None}
+                          "state": None, "ok": None, "since": None, "mem": None,
+                          "auto_restart": None, "restarts": None, "stopped_by": None}
                          for s in watch["services"]],
             "doors": [{"key": d["key"], "label": d["label"], "what": d.get("what", ""), "ok": None, "detail": None}
                       for d in watch["doors"]],
@@ -176,6 +188,8 @@ class App:
             "wifi": None, "ping": dict(_NULL_PING), "tailscale": None,
             "folders": {"ts": None, "base": self._folders_base(), "items": []},
             "updates": {"pending": None, "security": None, "reboot_required": None, "last_run_ts": None},
+            "forecast": forecast.empty(),
+            "uptime": uptime.empty(),
         }
         self._battery_age = BATTERY_EVERY
         self._plugged = None
@@ -195,11 +209,18 @@ class App:
         """Prime the counters, take a first full sample, then start the threads."""
         now = time.time()
         boot_ts = self.host.get("boot_ts")
+        # The gap since Nadi last ran goes into the uptime record, before boot_events moves the marks on.
+        safe("uptime", lambda: uptime.note_start(self.store, now, self.boot_id, self.store.get("last_seen"),
+                                                 self.store.get("boot_id"), boot_ts))
         # Every use of the store is guarded: a full disk or a damaged file costs the history,
         # never the live readings.
-        for ev in safe("boot_events", lambda: events.boot_events(self.store, self.boot_id, boot_ts, now), []):
+        woke = safe("boot_events", lambda: events.boot_events(self.store, self.boot_id, boot_ts, now), [])
+        for ev in woke:
             safe("event", lambda ev=ev: self.store.add_event(
                 ev["ts"], ev["level"], ev["kind"], ev["title"], ev["detail"]))
+        safe("alerter", self.alerter.start)
+        if woke:
+            safe("alerts", lambda: self.alerter.notify(woke, self.sec["verdict"]))
         self.events = safe("events", lambda: self.store.recent_events(40), None) or []
 
         mono = time.monotonic()
@@ -223,6 +244,7 @@ class App:
             Task("updates", 3600, self._task_updates, first_after=20),
             Task("folders", max(300, int(folders.get("every_s", 3600))), self._task_folders,
                  first_after=float(folders.get("first_after_s", 60))),
+            Task("outlook", 3600, self._task_outlook, first_after=30),
         ]
         threading.Thread(target=self._work_loop, args=(quick, self.slow_ready), name="nadi-quick",
                          daemon=True).start()
@@ -231,6 +253,7 @@ class App:
     def shutdown(self):
         self.stop.set()
         self.hub.close()
+        safe("alerter", self.alerter.stop)
         safe("flush", self.history.flush)
         safe("save", self._save_state)
 
@@ -304,17 +327,26 @@ class App:
             self.sec.update(new)
             view = self._assemble()
 
-        verdict, issues = rules.evaluate(view, self.rule_state, now, self.max_age_h)
+        verdict, issues = rules.evaluate(view, self.rule_state, now, self.max_age_h, self.marks)
+        if self.agent.enabled:
+            # an issue that has an agent thread says so; a thread whose issue is over is forgotten
+            for shown in verdict["issues"]:
+                shown["thread"] = safe("thread", lambda k=shown["key"]: self.agent.thread_for(k))
+            if full:
+                # what the rules could not judge this time keeps its thread (the agent checks key by key)
+                safe("threads", lambda: self.agent.forget({i["key"] for i in issues}, self.rule_state.get("blind")))
         fresh = []
         if self.slow_ready.is_set() or mono - self.started_mono > 90:
-            fresh = self.tracker.update(issues, now, self.rule_state.get("blind"))
+            quiet = self.rule_state.get("quiet")
+            fresh = self.tracker.update(issues, now, self.rule_state.get("blind"), quiet)
+            if quiet:
+                safe("alerts", lambda: self.alerter.forget(quiet))
         for ev in fresh:
             safe("event", lambda ev=ev: self.store.add_event(
                 ev["ts"], ev["level"], ev["kind"], ev["title"], ev["detail"]))
         if fresh:
-            recent = safe("events", lambda: self.store.recent_events(40), None)
-            if recent is not None:
-                self.events = recent
+            self.reload_events()
+            safe("alerts", lambda: self.alerter.notify(fresh, verdict))
         if self.tracker.dirty and (fresh or full):
             safe("save", self._save_state)
 
@@ -332,6 +364,12 @@ class App:
             if full:
                 view.pop("failed_units", None)
                 self.hub.publish("snapshot", dumps(view))
+
+    def reload_events(self):
+        """Read the journal again after something was written to it."""
+        recent = safe("events", lambda: self.store.recent_events(40), None)
+        if recent is not None:
+            self.events = recent
 
     def _each_minute(self, now):
         self.store.set("last_seen", now)
@@ -406,6 +444,11 @@ class App:
             "updates": slw["updates"],
             "procs": sec["procs"],
             "events": self.events,
+            "forecast": slw["forecast"],
+            "uptime": slw["uptime"],
+            "thresholds": self.marks,
+            "actions": {"agent": self.agent.enabled, "demos": self.demos.enabled},
+            "demos": self.demos.view(),
             "failed_units": slw["failed_units"],
         }
 
@@ -515,6 +558,7 @@ class App:
         specs = self.watch["services"]
         props = {}
         gave_up = {}
+        look = self.demos.begin_look() if self.demos.enabled else 0
         for scope in ("system", "user"):
             units = [s["unit"] for s in specs if s["scope"] == scope]
             props[scope] = slow.systemctl_show(units, user=(scope == "user"))
@@ -539,21 +583,34 @@ class App:
                     seen = (state, now)             # we saw it change
                 self._probe_seen[spec["key"]] = seen
                 out.append({"key": spec["key"], "label": spec["label"], "what": spec.get("what", ""),
-                            "scope": "probe", "state": state, "ok": ok, "since": seen[1], "mem": None})
+                            "scope": "probe", "state": state, "ok": ok, "since": seen[1], "mem": None,
+                            "auto_restart": None, "restarts": None, "stopped_by": None})
             elif props[spec["scope"]] is None:
                 # systemctl did not answer: keep what we knew, but not for long.
                 out.append(slow.service_from_props(spec, None) if gave_up[spec["scope"]]
                            else before[spec["key"]])
             else:
-                entry = slow.service_from_props(spec, props[spec["scope"]].get(spec["unit"]))
-                if self._doubt("service." + spec["key"], entry["ok"], was["ok"]):
+                found = props[spec["scope"]].get(spec["unit"])
+                entry = slow.service_from_props(spec, found)
+                if spec["scope"] == "user" and self.demos.enabled:
+                    # Demos are units of the user's own service manager. A system unit may have the same name.
+                    entry["stopped_by"], late = self.demos.stopped_by(spec["unit"], found, look)
+                    if late and entry["ok"] is False:
+                        entry, again = was, True        # read before a stop or a start that is over by now
+                if entry["stopped_by"]:
+                    self._doubts.discard("service." + spec["key"])      # meant to be down: no second look
+                elif self._doubt("service." + spec["key"], entry["ok"], was["ok"]):
                     entry, again = was, True
                 out.append(entry)
         self._put("services", out)
         return RECHECK_S if again else None
 
     def _task_doors(self):
-        listeners = collect.read_listeners(self.root)
+        # One read of the kernel's listening sockets serves the doors and the demos.
+        sockets = collect.read_listen_sockets(self.root)
+        listeners = None if sockets is None else {port for port, _uid, _inode in sockets}
+        if self.demos.enabled:
+            safe("demos", lambda: self.demos.refresh(sockets))
         before = {d["key"]: d for d in self.slow["doors"]}
         with self.lock:
             tailscale = self.slow["tailscale"]
@@ -661,6 +718,16 @@ class App:
             updates = dict(self.slow["updates"])
             updates["pending"], updates["security"] = counts
             self.slow["updates"] = updates
+
+    def _task_outlook(self):
+        """Once an hour: where the disk and the battery are heading, and the uptime record.
+        Both read rows the history file already has."""
+        now = time.time()
+        with self.lock:
+            view = self._assemble()
+        self._put("forecast", safe("forecast", lambda: forecast.compute(self.store, now, view, self.marks), None)
+                  or forecast.empty())
+        self._put("uptime", safe("uptime", lambda: uptime.compute(self.store, now), None) or uptime.empty())
 
     def _task_folders(self):
         base = self._folders_base()

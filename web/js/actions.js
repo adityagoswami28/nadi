@@ -1,0 +1,176 @@
+// Nadi: what the page can start. Asks GET /api/me whether this visitor may press a button, and
+// sends POST /api/act/agent when they do. See API.md "Actions". The demos (demos.js) send their
+// own request through the same sender, postAction.
+//
+// It also remembers, for as long as the page is open, how each asking went, so the note can
+// show "calling", the thread or the server's sentence even after it was closed and opened again.
+
+import { isNum } from "./format.js";
+
+const listeners = new Set();
+
+/** Be told when who may act, or the state of an asking, changes. Returns a function that stops it. */
+export function onActions(fn) { listeners.add(fn); return () => listeners.delete(fn); }
+
+function tell() {
+  for (const fn of listeners) {
+    try { fn(); } catch (err) { console.error("[nadi] actions listener failed", err); }
+  }
+}
+
+const text = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+
+// ---------------------------------------------------------------- who is asking
+
+/** What GET /api/me said: { can_act, name, device, why }. can_act is false until it answers. */
+export const me = { can_act: false, name: null, device: null, why: null };
+
+const ME_FRESH_MS = 5 * 60 * 1000;      // the server gives one device the same answer for 5 minutes
+let meKnown = false;                    // has the server answered at all?
+let meAskedAt = 0;
+let meAsking = null;
+
+/** Ask the server again who is looking (after it refused an action, for one). */
+export function askWho() {
+  if (meAsking) return meAsking;
+  meAskedAt = Date.now();
+  meAsking = (async () => {
+    try {
+      const res = await fetch("/api/me", { cache: "no-store" });
+      if (!res.ok) return;
+      const d = await res.json();
+      meKnown = true;
+      const next = { can_act: d?.can_act === true, name: text(d?.name), device: text(d?.device), why: text(d?.why) };
+      if (JSON.stringify(next) === JSON.stringify(me)) return;
+      Object.assign(me, next);
+      tell();
+    } catch { /* no answer: keep what we knew. Without one there is simply no button. */ }
+    finally { meAsking = null; }
+  })();
+  return meAsking;
+}
+
+/** Once, at start: ask who is looking. Asked again only when the page comes back after a long while. */
+export function initActions() {
+  askWho();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && (!meKnown || Date.now() - meAskedAt > ME_FRESH_MS)) askWho();
+  });
+  window.addEventListener("online", () => { if (!meKnown) askWho(); });
+}
+
+// ---------------------------------------------------------------- asking an agent
+
+/** An address is only ever used as a link when it is a plain web address. */
+export function safeLink(url) {
+  if (typeof url !== "string" || !url) return null;
+  try {
+    const u = new URL(url, location.href);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.href : null;
+  } catch { return null; }
+}
+
+/** A thread as the API sends it, made safe to show: { link, ts }, or null when there is none. */
+export function threadOf(t) {
+  if (!t || typeof t !== "object") return null;
+  return { link: safeLink(t.link), ts: isNum(t.ts) ? t.ts : null };
+}
+
+const SAY = {
+  403: "This device is not allowed to ask an agent.",
+  404: "That is no longer showing. It may have mended itself.",
+  405: "This Nadi has no agent to ask.",
+  429: "Enough agents were asked for now. Try again in a while.",
+  other: "The agent could not be asked. Nothing was changed.",
+  network: "The server did not answer. Nothing was sent, so it is safe to try again.",
+  slow: "The agent is taking long to answer. Look again in a moment before asking once more.",
+};
+
+const asks = new Map();        // issue key -> { phase: "calling" | "done" | "failed", thread, say }
+const calls = new Map();       // issue key -> the request that is under way
+
+/** How the asking about one issue stands on this page, or null when nobody here has asked. */
+export function askState(issueKey) { return asks.get(issueKey) || null; }
+
+/** Forget what was asked about issues that are no longer showing (they may come back as new ones). */
+export function forgetAsks(liveKeys) {
+  for (const key of asks.keys()) {
+    if (!calls.has(key) && !liveKeys.includes(key)) asks.delete(key);
+  }
+}
+
+/**
+ * Send one action to the server: a POST with the two headers every action carries (the server
+ * refuses one without them). Resolves to { status, ok, body }, where body is the answer's JSON or
+ * null when the answer was not JSON, or to { failed: "network" | "slow" } when no answer came.
+ * It never rejects. The server waits 20 seconds at most; a little longer and we stop listening.
+ */
+export async function postAction(path, payload, waitMs = 30000) {
+  const ctl = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = setTimeout(() => ctl?.abort(), waitMs);
+  try {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Nadi-Action": "1" },
+      body: JSON.stringify(payload),
+      signal: ctl?.signal,
+    });
+    let body = null;
+    try { body = await res.json(); } catch { /* a plain-text answer (405) */ }
+    return { status: res.status, ok: res.ok, body: body && typeof body === "object" ? body : null };
+  } catch {
+    return { failed: ctl?.signal.aborted ? "slow" : "network" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function send(key) {
+  const res = await postAction("/api/act/agent", { issue: key });
+  if (res.failed) return { ok: false, error: "network", say: res.failed === "slow" ? SAY.slow : SAY.network };
+  const body = res.body;
+  if (res.ok && body?.ok === true) {
+    const thread = threadOf(body.thread) || { link: null, ts: null };
+    if (thread.ts === null) thread.ts = Date.now() / 1000;
+    return { ok: true, thread, existing: body.existing === true };
+  }
+  return {
+    ok: false,
+    error: text(body?.error) || (res.status === 405 ? "not-enabled" : "failed"),
+    say: (text(body?.say) || SAY[res.status] || SAY.other).slice(0, 300),
+  };
+}
+
+/**
+ * Ask an agent about one issue. Resolves to { ok, thread, existing } or { ok: false, error, say }.
+ * A second call for the same issue while the first is under way gets the first one's answer:
+ * one press, one request.
+ */
+export function askAgent(issueKey) {
+  const key = text(issueKey);
+  if (!key) return Promise.resolve({ ok: false, error: "bad-request", say: SAY.other });
+  const running = calls.get(key);
+  if (running) return running;
+  asks.set(key, { phase: "calling", thread: null, say: null });
+  const call = send(key).then((out) => {
+    calls.delete(key);
+    asks.set(key, out.ok ? { phase: "done", thread: out.thread, say: null } : { phase: "failed", thread: null, say: out.say });
+    if (!out.ok && out.error === "not-allowed") askWho();      // who may act has changed since we asked
+    tell();
+    return out;
+  });
+  calls.set(key, call);
+  tell();
+  return call;
+}
+
+// ---------------------------------------------------------------- the promise at the foot of the page
+
+/** One true sentence on what this Nadi does, for what its settings have switched on (snapshot.actions). */
+export function footPromise(actions) {
+  const agent = actions?.agent === true, demos = actions?.demos === true;
+  if (agent && demos) return "It looks, and only when you tell it to does it ask an agent, or stop or start a demo.";
+  if (demos) return "It looks, and stops or starts a demo only when you tell it to.";
+  if (agent) return "It only looks, and asks an agent to look closer when you tell it to.";
+  return "It only looks, it never changes anything.";
+}

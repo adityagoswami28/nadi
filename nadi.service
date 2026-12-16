@@ -1,4 +1,6 @@
-# Nadi: a read-only health page for a home server.
+# Nadi: a health page for a home server. It reads. When the settings file switches them
+# on, it can also start a coding agent that looks into an issue, and stop or start a demo
+# server of your own user.
 #
 # A systemd *user* unit: it runs as your own user, never as root, and installing it needs
 # no sudo. It lives in ~/.config/systemd/user/nadi.service; `deploy.sh` puts it there.
@@ -50,11 +52,19 @@ OOMScoreAdjust=500
 LimitCORE=0
 # Files it creates (the SQLite history) are readable by your user only.
 UMask=0077
+#
+# These limits are Nadi's own. The agent that "Ask an agent" starts ([actions] in the
+# settings file) does not run under them, and could not: its program needs more than
+# 256 MB, and MemoryDenyWriteExecute below stops it from starting at all. So Nadi starts
+# it as its own short unit with `systemd-run --user`, which was tested to work from
+# inside this sandbox. Nothing in this file holds that unit: not the limits, not the sandbox.
 
 # --- Sandboxing -----------------------------------------------------------------------
 # Only options that were tested under a systemd user manager (systemd 259) and shown to
 # both take effect and leave Nadi's readings working: /proc, /sys, systemctl (user and
-# system), tailscale status, ping, du ~, ss, iw, journalctl, SQLite.
+# system), tailscale status, ping, du ~, ss, iw, journalctl, SQLite. Also tested from
+# inside it: an https request going out (how an alert leaves) and `systemd-run --user`
+# (how the agent is started, see the note under "Limits").
 #
 # No new privileges through setuid or file capabilities. ping still works where the kernel
 # lets any user open an ICMP socket (net.ipv4.ping_group_range covers everyone, which is
@@ -69,7 +79,8 @@ SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 SystemCallArchitectures=native
 RestrictNamespaces=yes
-# Internet sockets, local sockets (D-Bus, tailscaled) and netlink (iw, ss, ip). Nothing else.
+# Internet sockets (the page, ping, alerts going out), local sockets (D-Bus, which
+# systemd-run also uses, and tailscaled) and netlink (iw, ss, ip). Nothing else.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 
 # To test another option before adding it, run a real command under it in a throwaway unit:

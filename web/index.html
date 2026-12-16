@@ -19,6 +19,11 @@
 <link rel="preload" href="fonts/fraunces-latin-opsz-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/fraunces-latin-wght-italic.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/motion.css">
+<link rel="stylesheet" href="css/note.css">
+<link rel="stylesheet" href="css/outlook.css">
+<link rel="stylesheet" href="css/offline.css">
+<link rel="stylesheet" href="css/demos.css">
 <script src="js/theme-boot.js"></script>
 <script type="module" src="js/main.js"></script>
 </head>
@@ -171,6 +176,15 @@
       </div>
 
       <div class="sections-col">
+        <section class="sec" id="sec-demos" aria-labelledby="sec-demos-title" hidden>
+          <header class="sec-head">
+            <span class="sec-art" data-art="boat"></span>
+            <div><p class="kicker">Demos</p><h2 class="sec-title" id="sec-demos-title">Left running</h2></div>
+            <p class="sec-count" id="demos-count"></p>
+          </header>
+          <ul class="card demos" id="demos-list"></ul>
+        </section>
+
         <section class="sec" id="sec-night" aria-labelledby="sec-night-title">
           <header class="sec-head">
             <span class="sec-art" data-art="moon"></span>
@@ -190,6 +204,15 @@
             </div>
           </header>
           <div class="card busy" id="busy"></div>
+        </section>
+
+        <section class="sec" id="sec-record" aria-labelledby="sec-record-title" hidden>
+          <header class="sec-head">
+            <span class="sec-art" data-art="calendar"></span>
+            <div><p class="kicker">Uptime</p><h2 class="sec-title" id="sec-record-title">The record</h2></div>
+            <p class="sec-count" id="record-count"></p>
+          </header>
+          <div class="card record" id="record"></div>
         </section>
 
         <section class="sec" id="sec-machine" aria-labelledby="sec-machine-title">
@@ -212,7 +235,7 @@
         </div>
       </div>
       <p class="foot-colophon"><em>Nadi</em> <span lang="sa" class="foot-deva" aria-hidden="true">नाड़ी</span> is Sanskrit for pulse. A healer reads your health from it; this page does the same for the server.</p>
-      <p class="foot-small">It only looks, it never changes anything. <span id="foot-version"></span></p>
+      <p class="foot-small"><span id="foot-promise">It only looks, it never changes anything.</span> <span id="foot-version"></span></p>
     </footer>
   </div>
 </main>

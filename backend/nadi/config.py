@@ -20,6 +20,9 @@ import ipaddress
 import os
 import re
 
+from . import actions, alerts, rules
+from .util import ConfigError
+
 try:
     import tomllib
 except ImportError:             # Python older than 3.11. __main__ says so and stops.
@@ -49,9 +52,11 @@ DEFAULT_WATCH = {
     "folders": {"base": "~", "top": 10, "every_s": 3600, "first_after_s": 60, "timeout_s": 180},
     # Where to ping to see if the internet answers. The gateway is found by itself.
     "ping": {"internet": "1.1.1.1"},
+    # The three tables below are checked by the module that uses them; see each one's check_settings.
+    # They are filled in by check_watch, so every watch dict has them.
 }
 
-_TABLES = ("server", "services", "doors", "jobs", "folders", "ping", "deploy")
+_TABLES = ("server", "services", "doors", "jobs", "folders", "ping", "thresholds", "alerts", "actions", "deploy")
 _SERVER_KEYS = ("name", "bind", "port", "hosts")
 _SERVICE_KEYS = ("key", "label", "what", "scope", "unit", "url", "expect")
 _DOOR_KEYS = ("key", "label", "what", "check", "port")
@@ -62,10 +67,6 @@ _PING_KEYS = ("internet",)
 _KEY_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
 _UNIT_RE = re.compile(r"^[A-Za-z0-9@_.:\-]{1,128}$")
 _HOST_RE = re.compile(r"^[a-z0-9_.:\-]{1,253}$")
-
-
-class ConfigError(Exception):
-    """A setting that must stop Nadi from starting (with a clear message)."""
 
 
 class Settings:
@@ -199,7 +200,11 @@ def load(env=None):
 
 
 def default_watch():
-    return copy.deepcopy(DEFAULT_WATCH)
+    watch = copy.deepcopy(DEFAULT_WATCH)
+    watch["thresholds"] = rules.check_thresholds(None)
+    watch["alerts"] = alerts.check_settings(None)
+    watch["actions"] = actions.check_settings(None)
+    return watch
 
 
 def read_file(path):
@@ -398,4 +403,8 @@ def check_watch(raw):
                 raise ConfigError('[ping] internet must be an IP address in quotes, like "1.1.1.1"')
         watch["ping"].update(table)
 
+    # Each of these is checked by the module that uses it. With no table: the defaults (all off).
+    watch["thresholds"] = rules.check_thresholds(raw.get("thresholds"))
+    watch["alerts"] = alerts.check_settings(raw.get("alerts"))
+    watch["actions"] = actions.check_settings(raw.get("actions"))
     return watch

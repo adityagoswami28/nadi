@@ -16,7 +16,8 @@ from helpers import FIXTURE_ROOT, WATCH, copy_root, make_watch, write
 
 Stat = collections.namedtuple("Stat", "f_blocks f_bfree f_bavail f_frsize")
 SNAPSHOT_KEYS = ["ts", "version", "host", "verdict", "cpu", "mem", "disks", "disk_io", "folders", "nvme",
-                 "battery", "temps", "net_io", "net", "services", "doors", "jobs", "updates", "procs", "events"]
+                 "battery", "temps", "net_io", "net", "services", "doors", "jobs", "updates", "procs", "events",
+                 "forecast", "uptime", "thresholds", "actions", "demos"]
 
 
 def make_app(test, root_path=None):
@@ -42,7 +43,7 @@ class SnapshotTests(unittest.TestCase):
         app.tick(True)
         snap = json.loads(app.snapshot_json())
         self.assertEqual(list(snap), SNAPSHOT_KEYS)
-        self.assertEqual(snap["version"], "1.0.0")
+        self.assertEqual(snap["version"], "1.1.0")
         self.assertEqual(snap["host"]["name"], "homelab")
         self.assertEqual(snap["host"]["uptime_s"], 329787)
         self.assertEqual(snap["cpu"]["pct"], 25.0)

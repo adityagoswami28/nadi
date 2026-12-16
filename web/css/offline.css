@@ -1,0 +1,43 @@
+/* Nadi: opening without the network. How the page looks while it shows a reading kept on the
+   device, how it says what is wrong with the line, and how it wakes when the server answers.
+   Uses the tokens of app.css and motion.css; see docs/design.md. */
+
+/* ------------------------------------------------------------------ a kept reading
+   The page opens with the last reading it had. Until the server speaks, that reading rests like
+   any reading that is not live: dimmed and still (app.css does the same for "stale" and "lost"). */
+html[data-kept] .lotus-wrap, html[data-kept] .tiles { opacity: .62; }
+@media (prefers-reduced-motion: no-preference) {
+  html[data-kept] .orb-mood, html[data-kept] .lotus-aura { animation-play-state: paused; }
+}
+
+/* Waking: the lotus brightens slowly, and the six vitals follow one after another (offline.js,
+   lift), so the light seems to spread from the heart of the page. The transition belongs to the
+   live state only: a page that opens with a kept reading is dim from its first frame. */
+html[data-conn="live"] .lotus-wrap { transition: opacity var(--t-slow) var(--ease-out); }
+
+/* ------------------------------------------------------------------ opening
+   The scripts need a moment before they can put a reading on the page, kept or live. Most often
+   that moment is shorter than a blink, and "One moment." flashing by would only be noise: the
+   placeholder words wait, and are never seen when the reading is there in time. */
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-ready]) .greeting, html:not([data-ready]) .verdict-block {
+    animation: fade-in var(--t-base) var(--ease-out) var(--t-slow) backwards;
+  }
+}
+
+/* ------------------------------------------------------------------ the words about the line
+   One fact, then one thing to try. Calm ink on a card: nothing here is an alarm. */
+.conn-banner-text { padding: 9px 16px 10px; font-size: 14px; line-height: 1.4; }
+.conn-fact { display: block; font-weight: 650; color: var(--ink); }
+.conn-advice { display: block; color: var(--ink-2); }
+/* each sentence stays whole where it fits: side by side on a wide screen, one under the other on a phone */
+.conn-advice span { display: inline-block; }
+html[data-conn="lost"] .conn-banner-text { border-color: var(--line-2); }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* the banner comes down out of the top bar; the page below glides to make room, or to close it */
+  .conn-banner:not([hidden]) .conn-banner-text { animation: banner-in var(--t-base) var(--ease-out); }
+  main.is-gliding { animation: glide var(--t-base) var(--ease-out); }
+}
+@keyframes banner-in { from { opacity: 0; transform: translateY(-6px); } }
+@keyframes glide { from { transform: translateY(var(--glide, 0)); } }

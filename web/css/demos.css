@@ -1,0 +1,137 @@
+/* Nadi: demos. The servers left running for a demo, with a Stop button (web/js/demos.js).
+   Colours and timings come only from the tokens of app.css and motion.css.
+
+   A row is in the family of the service rows, but lighter: no pill, no status colour. Stopping is
+   asked about inside the row itself: the question grows out of the Stop button, settles with the
+   spring and leaves quickly, the way the note does. */
+
+/* ------------------------------------------------------------------ the section */
+/* on a phone it follows "What is running": the same kind of thing, but the owner's own */
+#sec-demos { order: 1; transition: opacity var(--t-quick) var(--ease-in); }
+#sec-demos.is-going { opacity: 0; }
+#sec-demos-title:focus { outline: none; }
+@media (min-width: 1024px) {
+  /* it stands first in its column; while it is not there, the next section keeps the first place's margin */
+  #sec-demos[hidden] + .sec { margin-top: 44px; }
+}
+
+/* ------------------------------------------------------------------ a row */
+.demos { position: relative; }
+.demo { padding: 14px 12px 13px 16px; }
+.demo + .demo { border-top: 1px solid var(--line); }
+/* with a button, the first line is as tall as the button, and the row starts a little higher to make up for it */
+.demo.has-room { padding-top: 8px; }
+.demo.has-room .demo-top { min-height: 44px; }
+
+.demo-top { display: flex; align-items: center; gap: 12px; }
+.demo-icon { flex: none; font-size: 21px; color: var(--ink-2); }
+.demo-name { flex: 1; min-width: 0; font-weight: 650; font-size: 15.5px; line-height: 1.3; overflow-wrap: anywhere; }
+/* the lines under the name start where the name starts, past the icon */
+.demo-facts, .demo-kind { padding: 0 4px 0 33px; overflow-wrap: anywhere; }
+.demo-facts { margin-top: 2px; font-size: 14px; line-height: 1.4; }
+.demo.has-room .demo-facts { margin-top: 0; }
+.demo-kind { margin-top: 3px; font-size: 13px; line-height: 1.35; color: var(--ink-2); }
+/* a stopped one steps back: it is listed only so that it can be started again */
+.demo[data-state="stopped"] .demo-icon { color: var(--ink-3); opacity: .75; }
+.demo[data-state="stopped"] .demo-name { color: var(--ink-2); }
+
+/* Stop and Start: a quiet pill, a full 44 px for a thumb */
+.demo-btn {
+  display: inline-grid; place-items: center; flex: none; min-height: 44px; min-width: 76px; padding: 0 14px;
+  border: 1px solid var(--line-2); border-radius: 99px;
+  font-weight: 650; font-size: 14.5px; line-height: 1; color: var(--ink);
+  transition: background-color var(--t-base) var(--ease-out), border-color var(--t-base) var(--ease-out),
+    opacity var(--t-quick) linear, transform var(--t-quick) var(--ease-out);
+}
+@media (hover: hover) { .demo-btn:hover { background: var(--wash); } }
+.demo-btn:active { background: var(--wash); transform: scale(.97); }
+/* its faces lie on top of each other: the width never changes with the word */
+.demo-face {
+  grid-area: 1 / 1; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  opacity: 0; transform: translateY(6px);
+  transition: opacity var(--t-quick) linear, transform var(--t-base) var(--ease-out);
+}
+.demo-face .ico { font-size: 16px; }
+.demo-btn[data-face="stop"] .demo-face[data-for="stop"],
+.demo-btn[data-face="start"] .demo-face[data-for="start"],
+.demo-btn[data-face="busy"] .demo-face[data-for="busy"],
+.demo-go[data-face="go"] .demo-face[data-for="go"],
+.demo-go[data-face="busy"] .demo-face[data-for="busy"] { opacity: 1; transform: none; }
+/* under way: the button rests, and a small pulse says the request is on its way */
+.demo-btn[data-face="busy"] { border-color: transparent; background: color-mix(in srgb, var(--ink) 9%, transparent); cursor: default; }
+.demo-btn[data-face="busy"]:active { transform: none; }
+.demo-dot { position: relative; width: 8px; height: 8px; margin: 0 5px; border-radius: 50%; background: var(--s1); }
+.demo-dot::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: inherit; opacity: 0; }
+[data-face="busy"] > [data-for="busy"] .demo-dot::after { animation: demo-beat var(--t-breath) var(--ease-out) infinite; }
+@keyframes demo-beat { from { opacity: .55; transform: scale(1); } to { opacity: 0; transform: scale(3); } }
+/* while the question is open, the button that opened it steps aside: a second tap in the same place does nothing */
+.demo.is-asking .demo-btn { visibility: hidden; opacity: 0; }
+
+/* the row turned from running to stopped, or back: its new words and its new button settle in once */
+.demo.is-settling .demo-facts { animation: rise-in var(--t-base) var(--ease-out) both; }
+.demo.is-settling .demo-btn { animation: settle-in var(--t-base) var(--spring) both; }
+
+/* a new demo rises in, one that is gone leaves; the others keep still (demos.js glides them into place) */
+.demo.is-entering { animation: rise-in var(--t-base) var(--ease-out) both; }
+.demo.is-entering.is-after { animation-delay: var(--t-quick); }
+.demo.is-leaving { position: absolute; left: 0; right: 0; pointer-events: none; animation: demo-leave var(--t-quick) var(--ease-in) both; }
+.demo.is-leaving + .demo { border-top-color: transparent; }
+@keyframes demo-leave { to { opacity: 0; transform: scale(.97); } }
+
+/* ------------------------------------------------------------------ the question */
+.demo-ask {
+  margin: 12px 0 0; padding: 14px 14px 14px 16px; border-radius: 14px;
+  background: var(--wash);
+  /* it grows out of the button that was pressed, at the top right of the row */
+  transform-origin: calc(100% - 38px) -30px;
+  /* brought into view when it opens below the edge of the screen: clear of the top bar and the home bar */
+  scroll-margin: calc(72px + var(--safe-t)) 0 calc(20px + var(--safe-b));
+}
+.demo-ask:focus { outline: none; }
+.demo-ask.is-arriving { animation: settle-in var(--t-base) var(--spring) both; }
+.demo-ask.is-leaving { animation: demo-leave var(--t-quick) var(--ease-in) both; }
+.demo-ask-title {
+  font: 560 19px/1.2 var(--font-serif); letter-spacing: -.012em; font-variation-settings: "opsz" 36;
+  text-wrap: balance; overflow-wrap: anywhere;
+}
+.demo-ask-text { margin-top: 5px; font-size: 15px; line-height: 1.45; text-wrap: pretty; }
+/* the way out and the action: the same size, side by side, each a full target for a thumb */
+.demo-ask-btns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+.demo-keep, .demo-go {
+  display: inline-grid; place-items: center; min-height: 46px; padding: 0 10px; border-radius: 99px;
+  font-weight: 650; font-size: 15px; line-height: 1.1;
+  transition: background-color var(--t-base) var(--ease-out), color var(--t-base) var(--ease-out),
+    opacity var(--t-quick) linear, transform var(--t-quick) var(--ease-out);
+}
+.demo-keep { border: 1px solid var(--line-2); background: var(--card); color: var(--ink); }
+.demo-go { background: var(--ink); color: var(--card); }
+.demo-keep:active, .demo-go:active { transform: scale(.97); }
+@media (hover: hover) { .demo-keep:hover { border-color: var(--ink-3); } }
+/* stopping: the button rests under the thumb that pressed it, and there is no way out of a request that is sent */
+.demo-go[data-face="busy"] { background: color-mix(in srgb, var(--ink) 9%, transparent); color: var(--ink); cursor: default; }
+.demo-go[data-face="busy"]:active { transform: none; }
+.demo-ask.is-working .demo-keep { visibility: hidden; opacity: 0; }
+
+/* the server's sentence when a try went wrong: beside the button that was pressed */
+.demo-line { display: flex; gap: 7px; margin: 9px 4px 0 33px; font-size: 14px; line-height: 1.45; text-wrap: pretty; }
+.demo-ask .demo-line { margin: 11px 0 0; }
+.demo-line-icon { flex: none; margin-top: 1px; font-size: 17px; color: var(--warn); }
+.demo-line.is-arriving { animation: rise-in var(--t-base) var(--ease-out) both; }
+
+/* ------------------------------------------------------------------ under the list */
+/* one place for two lines: what this list is, and for a few seconds what was just stopped.
+   They lie on top of each other, so the page below never moves when one takes the other's place. */
+.demos-foot { display: grid; margin-top: 12px; padding: 0 2px; font-size: 13.5px; line-height: 1.4; color: var(--ink-2); }
+.demos-foot > span { grid-area: 1 / 1; }
+/* one leaves before the other arrives, so the two lines never show through each other */
+.demos-about { transition: opacity var(--t-base) var(--ease-out) var(--t-quick); }
+.demos-foot.is-said .demos-about { opacity: 0; transition: opacity var(--t-quick) var(--ease-in); }
+.demos-said {
+  display: flex; align-items: flex-start; gap: 7px; color: var(--ink); opacity: 0; visibility: hidden;
+  transition: opacity var(--t-quick) var(--ease-in), visibility 0s var(--t-quick);
+}
+.demos-said .ico { flex: none; margin-top: 1px; font-size: 17px; color: var(--ok); }
+.demos-foot.is-said .demos-said {
+  opacity: 1; visibility: visible; transition: none;
+  animation: rise-in var(--t-base) var(--ease-out) var(--t-quick) both;
+}

@@ -8,7 +8,8 @@ repeats old events nor counts as an event itself.
 
 An issue the rules could not judge this time (`blind`: no reading yet, the
 minutes after a boot, a timer still running) is left as it was: missing for
-that reason is not "solved".
+that reason is not "solved". An issue that ended because someone stopped the thing
+on purpose (`quiet`) is dropped without a line: it is neither trouble nor "back".
 """
 
 from .rules import LEVELS, is_blind
@@ -26,10 +27,11 @@ class Tracker:
     def state(self):
         return {"active": self.active, "pending": self.pending, "gone": self.gone}
 
-    def update(self, issues, now, blind=()):
+    def update(self, issues, now, blind=(), quiet=()):
         """Compare the current issues with what was logged. Returns new events (dicts).
 
-        `blind` is what the rules could not judge this time (see rules.is_blind)."""
+        `blind` is what the rules could not judge this time (see rules.is_blind), `quiet`
+        the keys of what is down on purpose."""
         events = []
         current = {}
         for issue in issues:
@@ -68,6 +70,11 @@ class Tracker:
         for key in list(self.pending):
             if key not in current:
                 del self.pending[key]
+                self.dirty = True
+
+        for key in quiet or ():
+            if key not in current and self.active.pop(key, None) is not None:
+                self.gone.pop(key, None)
                 self.dirty = True
 
         for key in list(self.active):

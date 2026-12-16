@@ -1,12 +1,19 @@
-"""The HTTP side: the API, the event stream and the static frontend. Read-only.
+"""The HTTP side: the API, the event stream, the static frontend, and the two actions.
 
 Plain HTTP for use inside a private network (a Tailscale tailnet), with no login, so it
-is strict about what it does: GET and HEAD only, a Host allowlist (against DNS
-rebinding), safe static file lookup, and security headers on every response.
-No request value ever reaches a shell or a file path outside the web folder.
+is strict about what it does: a Host allowlist (against DNS rebinding), safe static file
+lookup, and security headers on every response. No request value ever reaches a shell,
+a prompt, or a file path outside the web folder.
+
+Reading is all it does unless the settings file switches actions on. Then, and only
+then, it also answers two requests: `POST /api/act/agent`, which asks a coding agent to
+look into one issue (actions.py), and `POST /api/act/demo`, which stops or starts one
+demo server (demos.py). Both go through the same checks (see `_act` below). Every other
+method, and every POST on a Nadi without actions, gets 405.
 """
 
 import gzip
+import json
 import os
 import re
 import socket
@@ -17,6 +24,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from . import actions, brief, who
 from .store import RANGES
 from .util import log, log_once
 
@@ -57,6 +65,13 @@ IDLE_TIMEOUT_S = 6         # an idle keep-alive connection is closed after this 
 SEND_TIMEOUT_S = 20        # handing one answer to a slow link (a phone on a weak signal) may take this long
 STREAM_TIMEOUT_S = 20      # an event-stream client that stopped reading
 PING_EVERY_S = 15.0
+ACT_PATH = "/api/act/agent"
+DEMO_PATH = "/api/act/demo"
+ACT_BODY_MAX = 1024        # the longest body an action may have; a longer one is never read
+ACT_ISSUE_MAX = 128        # the longest issue key
+ACT_DEMO_MAX = 40          # the longest id of a demo
+BODY_TIMEOUT_S = 6.0       # the whole body must arrive within this, however slowly it drips
+DRAIN_S = 1.0              # before a refusal, what the client already sent is read for this long at most
 
 
 def resolve_static(web_root, url_path):
@@ -139,6 +154,55 @@ class GzipCache:
         return packed
 
 
+# A header's name as HTTP defines it, directly followed by the colon.
+HEADER_NAME_RE = re.compile(rb"^([!#$%&'*+\-.^_`|~0-9A-Za-z]+):")
+# Headers that say how long the request is, where it is for and where it is from. Each has one
+# value. Sent twice, two programs may each believe a different one.
+ONCE = frozenset((b"content-length", b"transfer-encoding", b"host", b"origin", b"content-type",
+                  b"sec-fetch-site", b"x-nadi-action", b"x-forwarded-for"))
+
+
+class HeaderLines:
+    """Hands a request's header lines on as they are, and notes when one is not plain.
+
+    Nadi and whatever stands in front of it (Tailscale Serve) must read a request the same
+    way. Where they differ, bytes that one took for a body are read by the other as a new
+    request, or a header one never saw (so never removed) is believed by the other: that is
+    how a login header could be slipped past Serve. Python's header parser is forgiving in
+    ways a proxy is not, so the lines are checked here, before it sees them:
+
+    - a lone carriage return or a NUL inside a line (the parser takes the first for a line end);
+    - a line that is not `name: value` (the parser stops reading headers there, so a
+      Content-Length behind it is never seen), a name with a blank before its colon included;
+    - a line that carries on the one before it (starting with a blank);
+    - a second Content-Length, Transfer-Encoding, Host, Origin and the like.
+
+    No real browser or proxy sends any of these, so a request that has one is refused whole.
+    """
+
+    def __init__(self, fp):
+        self.fp = fp
+        self.odd = False
+        self.seen = set()
+
+    def readline(self, limit=-1):
+        line = self.fp.readline(limit)
+        text = line[:-2] if line.endswith(b"\r\n") else line[:-1] if line.endswith(b"\n") else line
+        if b"\r" in text or b"\x00" in text:
+            self.odd = True
+        if text:                                       # the empty line ends the headers
+            m = HEADER_NAME_RE.match(text)
+            if m is None:
+                self.odd = True
+            else:
+                name = m.group(1).lower()
+                if name in ONCE:
+                    if name in self.seen:
+                        self.odd = True
+                    self.seen.add(name)
+        return line
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = IDLE_TIMEOUT_S
@@ -146,13 +210,37 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- plumbing
 
+    def parse_request(self):
+        real = self.rfile
+        lines = self.rfile = HeaderLines(real)
+        try:
+            ok = super().parse_request()
+        finally:
+            self.rfile = real
+        if lines.odd:
+            # Whatever the parser made of it: the rest of what was sent is not read as anything.
+            self.close_connection = True
+            if ok:
+                self.send_error(400)
+            return False
+        return ok
+
     def version_string(self):
         return "Nadi"
 
     def log_message(self, format, *args):   # noqa: A002 - the base class's name
         pass                                 # no access log: nothing to fill the journal with
 
+    def send_header(self, keyword, value):
+        if keyword.lower() == "connection":
+            self._said_connection = True
+        super().send_header(keyword, value)
+
     def end_headers(self):
+        # An answer after which Nadi hangs up always says so, whichever path wrote it.
+        if self.close_connection and not getattr(self, "_said_connection", False):
+            self.send_header("Connection", "close")
+        self._said_connection = False
         for name, value in SECURITY_HEADERS:
             self.send_header(name, value)
         super().end_headers()
@@ -218,8 +306,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self._handle(True)
 
+    def do_POST(self):
+        # Two POSTs exist, and only on a Nadi whose settings file switches actions on.
+        # Without that this is the same 405 every other method gets, exactly as in 1.0.
+        if not actions.is_on(self._actions()):
+            self._not_allowed()
+            return
+        self._act()
+
     def __getattr__(self, name):
-        # Every other method (POST, PUT, DELETE, ...) gets 405: Nadi changes nothing.
+        # Every other method (PUT, DELETE, PATCH, OPTIONS, ...) gets 405.
         if name.startswith("do_"):
             return self._not_allowed
         raise AttributeError(name)
@@ -228,7 +324,199 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         self._send(405, b"Method Not Allowed\n", headers=[("Allow", "GET, HEAD")])
 
+    def _actions(self):
+        """The checked `[actions]` settings; empty when there are none."""
+        return (getattr(self.server.app, "watch", None) or {}).get("actions") or {}
+
+    def _who(self):
+        """Who is asking (who.py), from the connection itself and the request's headers."""
+        try:
+            conn = (self.client_address[1], self.connection.getsockname()[1])
+        except (OSError, IndexError, TypeError):
+            conn = None
+        return who.identify(self.client_address[0], self.headers, self._actions(), conn)
+
+    # ---- the actions
+
+    def _act(self):
+        """`POST /api/act/agent` and `POST /api/act/demo` (API.md "Actions" and "Demos").
+
+        Both requests pass the same checks, here, before either is looked at for what it
+        asks. The checks run from the cheapest and widest to the narrowest, and the body is
+        read last, only for a caller who may act:
+          1. the Host allowlist, as for GET (a page on another site that points a name at Nadi);
+          2. the path: one of the two;
+          3. Content-Length: there, a plain number, and at most 1 KB;
+          4. Content-Type: application/json, and 5. the header X-Nadi-Action: 1. A web page
+             on another site cannot send either without asking first (a CORS preflight), and
+             Nadi answers that question with 405;
+          6. Origin: the page that sent this must be Nadi's own. Its host and port must equal
+             the Host header. The scheme may differ: through Tailscale Serve the browser is
+             on https while Nadi itself is reached over http;
+          7. who is asking: a device of a person in `[actions] allow` (who.py);
+          8. the body: a JSON object.
+        What the body names is then handed on: an issue key to actions.Agent.ask, a demo's
+        id and one of two words to demos.Demos.act. Each only compares the name with Nadi's
+        own list. Nothing else from the request is used for anything.
+        """
+        self.close_connection = True                   # one action, one connection: nothing is left to misread
+        if not self._host_ok():
+            self._send(403, b"Forbidden\n")
+            return
+        if self.path not in (ACT_PATH, DEMO_PATH):
+            self._not_allowed()
+            return
+        demo = self.path == DEMO_PATH
+
+        length = (self.headers.get("Content-Length") or "").strip()
+        if (len(self.headers.get_all("Content-Length") or []) != 1 or not length.isascii()
+                or not length.isdigit() or len(length) > 4 or int(length) > ACT_BODY_MAX
+                or self.headers.get("Transfer-Encoding")):
+            self._refuse(400, "bad-request", "Nadi could not read that request.")
+            return
+        length = int(length)
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+            self._refuse(400, "bad-request", "Nadi could not read that request.", length)
+            return
+        if (self.headers.get("X-Nadi-Action") or "").strip() != "1":
+            self._refuse(400, "bad-request", "Nadi could not read that request.", length)
+            return
+        if not self._own_origin():
+            self._refuse(403, "not-allowed", "That did not come from Nadi's own page.", length)
+            return
+        asker = self._who()
+        if asker.get("can_act") is not True:
+            self._refuse(403, "not-allowed", "This device may not stop or start a demo." if demo
+                         else "This device may not ask an agent.", length)
+            return
+
+        body = self._read_body(length)
+        data = None
+        if body is not None:
+            try:
+                data = json.loads(body.decode("utf-8"))
+            except (ValueError, RecursionError):       # not UTF-8, not JSON, or nested without end
+                data = None
+        if not isinstance(data, dict):
+            self._refuse(400, "bad-request", "Nadi could not read that request.")
+            return
+        if demo:
+            self._act_demo(data, asker)
+        else:
+            self._act_agent(data, asker)
+
+    def _act_agent(self, data, asker):
+        """The body of `POST /api/act/agent`: one short text, the key of an issue."""
+        issue = data.get("issue")
+        if not isinstance(issue, str) or not 0 < len(issue) <= ACT_ISSUE_MAX:
+            self._refuse(400, "bad-request", "Nadi could not read that request.")
+            return
+        app = self.server.app
+        try:
+            status, answer = app.agent.ask(issue, app.snapshot(), asker)
+        except Exception as exc:                       # noqa: BLE001 - a bug must not take the server down
+            log_once("act:%s" % type(exc).__name__, "asking an agent failed (%s: %s)" % (type(exc).__name__, exc))
+            status, answer = 502, {"ok": False, "error": "agent-failed",
+                                   "say": "The agent could not be started. Nadi's log on the server says why."}
+        self._json(app_dumps(answer), False, status)
+
+    def _act_demo(self, data, asker):
+        """The body of `POST /api/act/demo`: two short texts, a demo's id and "stop" or "start".
+        The word is one of the two or the request is refused. The id is passed on as it is:
+        demos.Demos.act compares it with the ids of its own list and does nothing else with it."""
+        demo, do = data.get("demo"), data.get("do")
+        if (not isinstance(demo, str) or not 0 < len(demo) <= ACT_DEMO_MAX
+                or not isinstance(do, str) or do not in ("stop", "start")):
+            self._refuse(400, "bad-request", "Nadi could not read that request.")
+            return
+        stopper = getattr(self.server.app, "demos", None)
+        try:
+            if stopper is None:
+                status, answer = 503, {"ok": False, "error": "not-enabled",
+                                       "say": "This Nadi lists no demos. They are switched on in the settings file."}
+            else:
+                status, answer = stopper.act(demo, "stop" if do == "stop" else "start", asker)
+        except Exception as exc:                       # noqa: BLE001 - a bug must not take the server down
+            log_once("demo:%s" % type(exc).__name__, "stopping or starting a demo failed (%s: %s)"
+                     % (type(exc).__name__, exc))
+            status, answer = 502, {"ok": False, "error": "failed",
+                                   "say": "That did not work. Nadi's log on the server says why."}
+        self._json(app_dumps(answer), False, status)
+
+    def _own_origin(self):
+        """Did Nadi's own page send this? The browser writes Origin itself; a page cannot forge it.
+
+        Host has already passed the allowlist, so an Origin with the same host and port is one
+        of Nadi's own addresses. A browser also says, on https, what kind of request this is
+        (Sec-Fetch-Site): when it says so, it must say "same-origin".
+        """
+        origin = (self.headers.get("Origin") or "").strip().lower()
+        if len(self.headers.get_all("Origin") or []) != 1:
+            return False
+        m = re.match(r"^https?://([^/?#@\s]+)$", origin)
+        if not m or m.group(1) != (self.headers.get("Host") or "").strip().lower():
+            return False
+        site = self.headers.get("Sec-Fetch-Site")
+        return site is None or site.strip().lower() == "same-origin"
+
+    def _read_body(self, length):
+        """Exactly `length` bytes of body (at most 1 KB), or None when they do not come in time.
+        One deadline for the whole body, so a client cannot hold the connection by sending a
+        byte every few seconds."""
+        deadline = time.monotonic() + BODY_TIMEOUT_S
+        chunks, got = [], 0
+        try:
+            while got < length:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                self.connection.settimeout(left)
+                chunk = self.rfile.read1(length - got)
+                if not chunk:
+                    return None                        # the client hung up
+                chunks.append(chunk)
+                got += len(chunk)
+        except (OSError, ValueError):
+            return None
+        finally:
+            try:
+                self.connection.settimeout(self.timeout)
+            except OSError:
+                pass
+        return b"".join(chunks)
+
+    def _refuse(self, status, error, say, unread=0):
+        """A refusal, as JSON. `unread` is the length of a body that was announced, is short
+        enough, and has not been read: it is taken off the line first (and thrown away),
+        because closing a connection with unread bytes on it can lose the answer on its way
+        to the browser."""
+        if unread:
+            deadline = time.monotonic() + DRAIN_S
+            try:
+                while unread > 0 and deadline - time.monotonic() > 0:
+                    self.connection.settimeout(deadline - time.monotonic())
+                    chunk = self.rfile.read1(unread)
+                    if not chunk:
+                        break
+                    unread -= len(chunk)
+            except (OSError, ValueError):
+                pass
+            finally:
+                try:
+                    self.connection.settimeout(self.timeout)
+                except OSError:
+                    pass
+        self._json(app_dumps({"ok": False, "error": error, "say": say}), False, status)
+
     def _handle(self, head):
+        # A GET or HEAD has no use for a body. One that announces a body is answered and then
+        # the connection is closed, so those bytes can never be read as a second request.
+        # (Through Tailscale Serve such a hidden request would arrive from this machine itself,
+        # carrying whatever login header its author liked.)
+        lengths = self.headers.get_all("Content-Length") or []
+        if (len(lengths) > 1 or (lengths and lengths[0].strip() != "0")
+                or self.headers.get("Transfer-Encoding") is not None):
+            self.close_connection = True
         if not self._host_ok():
             self.close_connection = True
             self._send(403, b"Forbidden\n", head=head)
@@ -267,6 +555,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(app.history_json(wanted), head)
         elif path == "/api/stream":
             self._stream(head)
+        elif path == "/api/me":
+            # who is asking, and may they press a button? (a button is shown only when they may)
+            self._json(app_dumps(self._who()), head)
+        elif path == "/api/brief":
+            if parse_qs(query, keep_blank_values=True).get("format", ["text"])[-1] == "json":
+                self._json(app_dumps(brief.as_json(app.snapshot())), head)
+            else:
+                self._send(200, (brief.text(app.snapshot()).strip() + "\n").encode("utf-8"),
+                           headers=[("Cache-Control", "no-store")], head=head)
+        elif path == "/sw.js":
+            self._worker(head)
         elif path == "/api" or path.startswith("/api/"):
             self._json(b'{"error":"not found"}', head, 404)
         else:
@@ -319,6 +618,20 @@ class Handler(BaseHTTPRequestHandler):
             hub.leave()
             self.close_connection = True
 
+    # ---- the service worker
+
+    def _worker(self, head):
+        """`web/sw.js` with two lines put in front of it: a build mark and the list of the page's
+        files. There is no build step, so this is where the mark comes from. It changes whenever
+        any file of the page changes, which is what makes a browser fetch the new page after a
+        deploy instead of showing its saved copy for ever."""
+        build = self.server.shell.read()
+        if build is None:
+            self._send(404, b"Not Found\n", headers=[("Cache-Control", "no-store")], head=head)
+            return
+        self._send(200, build, "text/javascript; charset=utf-8",
+                   [("Cache-Control", "no-cache"), ("Service-Worker-Allowed", "/")], head)
+
     # ---- static files
 
     def _static(self, path, head):
@@ -362,6 +675,71 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, body, ctype, headers, head)
 
 
+def app_dumps(obj):
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+SHELL_SKIP = ("sw.js",)                 # not part of the saved page: the worker itself
+SHELL_EXT = (".html", ".css", ".js", ".woff2", ".svg", ".png", ".webmanifest", ".ico")
+SHELL_CHECK_S = 30.0
+
+
+class Shell:
+    """The page's own files, as the service worker needs them: a list and a mark that changes
+    when any of them changes. Looked at again at most every 30 seconds, and only when asked."""
+
+    def __init__(self, web_root):
+        self.web_root = web_root
+        self.lock = threading.Lock()
+        self.checked = 0.0
+        self.body = None
+
+    def files(self):
+        """[(url path, size, mtime_ns)] of every file the page is made of, sorted."""
+        out = []
+        root = os.path.realpath(self.web_root)
+        for folder, dirs, names in os.walk(root):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            for name in sorted(names):
+                if name.startswith(".") or os.path.splitext(name)[1].lower() not in SHELL_EXT:
+                    continue
+                full = os.path.join(folder, name)
+                rel = os.path.relpath(full, root).replace(os.sep, "/")
+                if rel in SHELL_SKIP or os.path.islink(full):
+                    continue        # a link is never served, and one file that fails would spoil the whole copy
+                try:
+                    st = os.stat(full)
+                except OSError:
+                    continue
+                out.append((rel, st.st_size, st.st_mtime_ns))
+        return out
+
+    def read(self):
+        """The worker script with its two first lines, as bytes; None when there is no sw.js."""
+        import hashlib
+        import json
+        with self.lock:
+            now = time.monotonic()
+            if self.body is not None and now - self.checked < SHELL_CHECK_S:
+                return self.body
+            self.checked = now
+            try:
+                with open(os.path.join(self.web_root, "sw.js"), "rb") as fh:
+                    script = fh.read()
+            except OSError:
+                self.body = None
+                return None
+            files = self.files()
+            mark = hashlib.sha256(script)
+            for rel, size, mtime in files:
+                mark.update(("%s:%d:%d\n" % (rel, size, mtime)).encode("utf-8"))
+            paths = ["./"] + ["./" + rel for rel, _size, _mtime in files if rel != "index.html"]
+            head = "const NADI_BUILD = %s;\nconst NADI_FILES = %s;\n" % (
+                json.dumps(mark.hexdigest()[:16]), json.dumps(paths))
+            self.body = head.encode("utf-8") + script
+            return self.body
+
+
 class NadiServer(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
@@ -374,6 +752,7 @@ class NadiServer(ThreadingHTTPServer):
         self.hosts = shared.hosts
         self.web_root = shared.web_root
         self.gzip_cache = shared.gzip_cache
+        self.shell = shared.shell
         self.slots = shared.slots
         self.stopping = shared.stopping
         super().__init__(address, Handler)
@@ -424,6 +803,7 @@ class Listener:
         self.hosts = frozenset(settings.hosts)
         self.web_root = settings.web
         self.gzip_cache = GzipCache()
+        self.shell = Shell(settings.web)
         self.slots = threading.BoundedSemaphore(MAX_HANDLERS)
         self.servers = {}
         self.waiting = list(settings.bind)

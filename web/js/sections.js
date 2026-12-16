@@ -1,12 +1,56 @@
 // Nadi: the magazine below the vitals. Services, ways in, night shift, journal, busy programs,
 // the machine. Lists re-render only when their data (or the minute) changes.
+//
+// A row that has failed (a service that is not running, a closed door, a failed or overdue job,
+// a restart that is waiting) is a button: it opens the note of its issue. Healthy rows stay plain,
+// and so does a service that someone stopped with Nadi's own button: that is no failure.
 
 import { $, $$, h, clear, changed, setText } from "./dom.js";
 import { isNum, num, bytes, duration, when, ago, clock, dayHeading, dayDiff, dateLong, prettyHost } from "./format.js";
 import { icon, levelIcon, hasIcon } from "./icons.js";
+import { bindNote, issueModel, rowId } from "./note.js";
+import { safeLink, footPromise } from "./actions.js";
 
 const nowS = () => Date.now() / 1000;
 const minute = () => Math.floor(Date.now() / 60000);
+
+// ---------------------------------------------------------------- rows with a note
+
+/** What Nadi can truly say about a row that looks failed while the verdict has no issue for it yet. */
+const NOT_JUDGED = "Nadi checks again before it calls this a problem.";
+
+/** The small sign that a row has more to tell. */
+const moreSign = () => h("span", { class: "more-sign", "aria-hidden": "true" }, icon("chevron"));
+
+/**
+ * A row's button. It shows the note of its issue (found by key in the verdict); while there is
+ * none, in the first minutes after a start for one, a modest note made from the row's own reading.
+ * The key also lets an open note find the new button when the list is rebuilt.
+ */
+function noteButton(cls, issueKeys, fallback, children) {
+  const btn = h("button", { type: "button", class: cls, dataset: { noteKey: "row:" + issueKeys[0] } }, children, moreSign());
+  bindNote(btn, () => {
+    for (const key of issueKeys) {
+      const model = issueModel(key, { more: false });
+      if (model) return model;
+    }
+    return fallback ? { detail: null, since: null, next: null, selfHeals: null, issueKey: null, thread: null, more: null, ...fallback() } : null;
+  });
+  return btn;
+}
+
+/** Rebuild a list, and give the keyboard back to the same row if it was holding one. */
+function rebuild(list, fill) {
+  const held = list.contains(document.activeElement) ? document.activeElement.dataset.noteKey : null;
+  clear(list);
+  fill();
+  if (!held) return;
+  for (const btn of $$("[data-note-key]", list)) {
+    if (btn.dataset.noteKey === held) { btn.focus({ preventScroll: true }); break; }
+  }
+}
+
+const hasIssue = (st, key) => (Array.isArray(st.verdict?.issues) ? st.verdict.issues : []).some((x) => x && x.key === key);
 
 // ---------------------------------------------------------------- services
 
@@ -23,33 +67,52 @@ function stateWord(svc) {
   return svc.ok === false ? "Not running" : "Unknown";
 }
 
+/** Who stopped it with Nadi's own button, or null. Such a service is down on purpose: the row stays calm. */
+function stopperOf(svc) {
+  const who = svc.ok === false && typeof svc.stopped_by === "string" ? svc.stopped_by.trim() : "";
+  return who ? (who === "Someone" ? "someone" : who) : null;       // what the server says when it has no name
+}
+
 function renderServices(st) {
   const list = $("#services-list");
   const svcs = (Array.isArray(st.services) ? st.services : []).filter(Boolean);
   const okCount = svcs.filter((x) => x.ok === true).length;
   setText($("#services-count"), svcs.length ? `${okCount} of ${svcs.length} running` : "");
-  $("#services-count").dataset.level = svcs.length && okCount < svcs.length ? "warn" : "ok";
+  $("#services-count").dataset.level = svcs.some((x) => x.ok !== true && !stopperOf(x)) ? "warn" : "ok";
   if (!changed(list, [svcs, minute()])) return;
-  clear(list);
-  if (!svcs.length) {
-    list.append(h("li", { class: "row row-empty", text: "No services are being watched. You can name some in the settings file, nadi.toml." }));
-    return;
-  }
-  const now = nowS();
-  for (const svc of svcs) {
-    const ok = svc.ok === true;
-    const lvl = ok ? "ok" : svc.ok === false ? "warn" : "unknown";
-    const meta = [];
-    if (isNum(svc.since)) meta.push((ok ? "For " : "Since ") + (ok ? duration(now - svc.since) : when(svc.since, now)));
-    if (isNum(svc.mem)) meta.push(bytes(svc.mem) + " of memory");
-    list.append(h("li", { class: "row svc", dataset: { level: lvl } },
-      h("span", { class: "row-status" }, levelIcon(lvl)),
-      h("div", { class: "row-main" },
-        h("p", { class: "row-title" }, h("span", { class: "row-name", text: svc.label || svc.key || "Unnamed" }),
-          h("span", { class: "pill pill-" + lvl, text: stateWord(svc) })),
-        svc.what ? h("p", { class: "row-what", text: svc.what }) : null,
-        meta.length ? h("p", { class: "row-meta", text: meta.join(" · ") }) : null)));
-  }
+  rebuild(list, () => {
+    if (!svcs.length) {
+      list.append(h("li", { class: "row row-empty", text: "No services are being watched. You can name some in the settings file, nadi.toml." }));
+      return;
+    }
+    const now = nowS();
+    for (const svc of svcs) {
+      const ok = svc.ok === true;
+      const stopper = stopperOf(svc);
+      const lvl = ok ? "ok" : svc.ok === false && !stopper ? "warn" : "unknown";
+      const name = svc.label || svc.key || "Unnamed";
+      const meta = [];
+      if (stopper) meta.push(`Stopped by ${stopper}` + (isNum(svc.since) ? ", " + when(svc.since, now) : ""));
+      else if (isNum(svc.since)) meta.push((ok ? "For " : "Since ") + (ok ? duration(now - svc.since) : when(svc.since, now)));
+      if (isNum(svc.mem)) meta.push(bytes(svc.mem) + " of memory");
+      const key = svc.ok === false && !stopper && svc.key ? "service." + svc.key : null;
+      const p = key ? "span" : "p";            // a button may only hold spans
+      const parts = [
+        h("span", { class: "row-status", "data-note-aim": !!key }, stopper ? icon("stop", "lvl lvl-unknown") : levelIcon(lvl)),
+        h(key ? "span" : "div", { class: "row-main" },
+          h(p, { class: "row-title" }, h("span", { class: "row-name", text: name }),
+            h("span", { class: "pill pill-" + lvl, text: stopper && svc.state !== "deactivating" ? "Stopped" : stateWord(svc) })),
+          svc.what ? h(p, { class: "row-what", text: svc.what }) : null,
+          meta.length ? h(p, { class: "row-meta", text: meta.join(" · ") }) : null),
+      ];
+      if (!key) { list.append(h("li", { class: "row svc", dataset: { level: lvl } }, parts)); continue; }
+      list.append(h("li", { class: "row svc has-note", id: rowId(key), dataset: { level: lvl } },
+        noteButton("row-btn", [key], () => ({
+          level: "warn", title: name + " is not running", detail: "It shows as " + stateWord(svc).toLowerCase() + ".",
+          since: isNum(svc.since) ? svc.since : null, next: NOT_JUDGED,
+        }), parts)));
+    }
+  });
 }
 
 // ---------------------------------------------------------------- ways in
@@ -78,22 +141,34 @@ function renderDoors(st) {
   setText($("#doors-count"), doors.length ? `${open} of ${doors.length} open` : "");
   $("#doors-count").dataset.level = doors.length && open < doors.length ? "crit" : "ok";
   if (!changed(list, doors)) return;
-  clear(list);
-  if (!doors.length) {
-    list.append(h("li", { class: "door door-empty", text: "No ways in are being checked. You can name some in the settings file, nadi.toml." }));
-    return;
-  }
-  for (const d of doors) {
-    const ok = d.ok === true;
-    const lvl = ok ? "ok" : d.ok === false ? "crit" : "unknown";
-    list.append(h("li", { class: "door", dataset: { level: lvl } },
-      doorArt(ok),
-      h("div", { class: "door-text" },
-        h("p", { class: "door-name", text: d.label || d.key || "Door" }),
-        h("p", { class: "door-state" }, levelIcon(lvl), h("span", { text: ok ? "Open" : d.ok === false ? "Closed" : "Not checked" })),
-        d.what ? h("p", { class: "door-what", text: d.what }) : null,
-        d.detail ? h("p", { class: "door-detail", text: d.detail }) : null)));
-  }
+  rebuild(list, () => {
+    if (!doors.length) {
+      list.append(h("li", { class: "door door-empty", text: "No ways in are being checked. You can name some in the settings file, nadi.toml." }));
+      return;
+    }
+    for (const d of doors) {
+      const ok = d.ok === true;
+      const lvl = ok ? "ok" : d.ok === false ? "crit" : "unknown";
+      const name = d.label || d.key || "Door";
+      const key = d.ok === false && d.key ? "door." + d.key : null;
+      const p = key ? "span" : "p";
+      const art = doorArt(ok);
+      if (key) art.setAttribute("data-note-aim", "");
+      const parts = [
+        art,
+        h(key ? "span" : "div", { class: "door-text" },
+          h(p, { class: "door-name", text: name }),
+          h(p, { class: "door-state" }, levelIcon(lvl), h("span", { text: ok ? "Open" : d.ok === false ? "Closed" : "Not checked" })),
+          d.what ? h(p, { class: "door-what", text: d.what }) : null,
+          d.detail ? h(p, { class: "door-detail", text: d.detail }) : null),
+      ];
+      if (!key) { list.append(h("li", { class: "door", dataset: { level: lvl } }, parts)); continue; }
+      list.append(h("li", { class: "door has-note", id: rowId(key), dataset: { level: lvl } },
+        noteButton("door-btn", [key], () => ({
+          level: "crit", title: name + " is closed", detail: d.detail || null, next: NOT_JUDGED,
+        }), parts)));
+    }
+  });
 }
 
 // ---------------------------------------------------------------- night shift
@@ -101,41 +176,60 @@ function renderDoors(st) {
 function renderJobs(st) {
   const list = $("#jobs-list");
   const jobs = (Array.isArray(st.jobs) ? st.jobs : []).filter(Boolean);
-  if (!changed(list, [jobs, minute()])) return;
-  clear(list);
-  if (!jobs.length) {
-    list.append(h("li", { class: "row row-empty", text: "No scheduled jobs are being watched. You can name some in the settings file, nadi.toml." }));
-    return;
-  }
-  const now = nowS();
-  for (const j of jobs) {
-    const ran = isNum(j.last_ts);
-    const lvl = j.last_ok === true ? "ok" : j.last_ok === false ? "watch" : "unknown";
-    const lastWord = j.last_ok === true ? "Went well" : j.last_ok === false ? "Failed" : ran ? "Ran" : "Has not run yet";
-    const lastText = ran ? `${lastWord}, ${when(j.last_ts, now)}` : lastWord;
-    const nextText = isNum(j.next_ts) ? (j.next_ts < now ? "Due now" : `Next ${when(j.next_ts, now)}`) : "No next run set";
-    let pos = null;
-    if (ran && isNum(j.next_ts) && j.next_ts > j.last_ts) pos = Math.max(4, Math.min(96, ((now - j.last_ts) / (j.next_ts - j.last_ts)) * 100));
-    list.append(h("li", { class: "row job", dataset: { level: lvl } },
-      h("div", { class: "row-main" },
-        h("p", { class: "row-title" }, h("span", { class: "row-name", text: j.label || j.key || "Job" })),
-        j.what ? h("p", { class: "row-what", text: j.what }) : null,
-        h("div", { class: "job-line", "aria-hidden": "true" },
-          h("span", { class: "job-end job-last" }, levelIcon(lvl)),
+  // a job is overdue only by the verdict's word (the row itself does not know how old is too old)
+  const stale = jobs.filter((j) => j.key && hasIssue(st, `job.${j.key}.stale`)).map((j) => j.key);
+  if (!changed(list, [jobs, minute(), stale])) return;
+  rebuild(list, () => {
+    if (!jobs.length) {
+      list.append(h("li", { class: "row row-empty", text: "No scheduled jobs are being watched. You can name some in the settings file, nadi.toml." }));
+      return;
+    }
+    const now = nowS();
+    for (const j of jobs) {
+      const ran = isNum(j.last_ts);
+      const failed = j.last_ok === false, overdue = stale.includes(j.key);
+      const lvl = failed || overdue ? "watch" : j.last_ok === true ? "ok" : "unknown";
+      const name = j.label || j.key || "Job";
+      const lastWord = j.last_ok === true ? "Went well" : failed ? "Failed" : ran ? "Ran" : "Has not run yet";
+      const lastText = ran ? `${lastWord}, ${when(j.last_ts, now)}` : lastWord;
+      const nextText = isNum(j.next_ts) ? (j.next_ts < now ? "Due now" : `Next ${when(j.next_ts, now)}`) : "No next run set";
+      let pos = null;
+      if (ran && isNum(j.next_ts) && j.next_ts > j.last_ts) pos = Math.max(4, Math.min(96, ((now - j.last_ts) / (j.next_ts - j.last_ts)) * 100));
+      const keys = j.key ? [failed ? `job.${j.key}` : null, overdue ? `job.${j.key}.stale` : null].filter(Boolean) : [];
+      const noted = keys.length > 0;
+      const p = noted ? "span" : "p", div = noted ? "span" : "div";
+      const main = h(div, { class: "row-main" },
+        h(p, { class: "row-title" }, h("span", { class: "row-name", text: name })),
+        j.what ? h(p, { class: "row-what", text: j.what }) : null,
+        h(div, { class: "job-line", "aria-hidden": "true" },
+          h("span", { class: "job-end job-last", "data-note-aim": noted }, levelIcon(lvl)),
           h("span", { class: "job-track" }, pos === null ? null : h("i", { class: "job-now", style: { left: pos.toFixed(1) + "%" } })),
           h("span", { class: "job-end job-next" }, icon("clock"))),
-        h("div", { class: "job-labels" },
+        h(div, { class: "job-labels" },
           h("span", { class: "job-label-last", text: lastText }),
-          h("span", { class: "job-label-next", text: nextText })))));
-  }
+          h("span", { class: "job-label-next", text: nextText })));
+      if (!noted) { list.append(h("li", { class: "row job", dataset: { level: lvl } }, main)); continue; }
+      list.append(h("li", { class: "row job has-note", id: rowId(keys[0]), dataset: { level: lvl } },
+        noteButton("row-btn", keys, failed ? () => ({
+          level: "watch", title: name + " failed",
+          detail: ran ? `Its last run, ${when(j.last_ts, now)}, did not finish well` : "Its last run did not finish well",
+          since: ran ? j.last_ts : null,
+          next: isNum(j.next_ts) && j.next_ts > now ? `It runs again ${when(j.next_ts, now)}.` : null,
+        }) : null, main)));
+    }
+  });
 }
 
 function renderUpdates(st) {
   const box = $("#updates");
   const u = st.updates || null;
   if (!changed(box, [u, minute()])) return;
-  clear(box);
+  rebuild(box, () => fillUpdates(box, u));
+}
+
+function fillUpdates(box, u) {
   const now = nowS();
+  box.classList.remove("has-note");
   if (!u || (!isNum(u.pending) && u.reboot_required == null)) {
     box.dataset.level = "unknown";
     box.append(h("span", { class: "row-status" }, levelIcon("unknown")),
@@ -152,13 +246,22 @@ function renderUpdates(st) {
   if (!counted) title = reboot ? "Updates: a restart is needed" : "Updates";
   else if (pending === 0) title = "Updates: all caught up";
   else title = `${num(pending)} update${pending === 1 ? "" : "s"} waiting` + (sec > 0 ? `, ${num(sec)} for security` : "");
+  const p = reboot ? "span" : "p";             // with a restart waiting, the box is a button that opens its note
   const lines = [];
-  if (reboot) lines.push(h("p", { class: "row-what row-strong", text: "A restart is needed to finish. Some updates only take effect after one." }));
-  else if (!counted) lines.push(h("p", { class: "row-what", text: "Nadi has no count of waiting updates on this system." }));
-  else lines.push(h("p", { class: "row-what", text: pending ? "Security fixes install by themselves where automatic updates are switched on." : "Nothing is waiting to be installed." }));
-  if (isNum(u.last_run_ts)) lines.push(h("p", { class: "row-meta", text: "Last checked " + when(u.last_run_ts, now) }));
-  box.append(h("span", { class: "row-status" }, reboot ? levelIcon("watch") : icon("update", "lvl lvl-ok")),
-    h("div", { class: "row-main" }, h("p", { class: "row-title", text: title }), lines));
+  if (reboot) lines.push(h(p, { class: "row-what row-strong", text: "A restart is needed to finish. Some updates only take effect after one." }));
+  else if (!counted) lines.push(h(p, { class: "row-what", text: "Nadi has no count of waiting updates on this system." }));
+  else lines.push(h(p, { class: "row-what", text: pending ? "Security fixes install by themselves where automatic updates are switched on." : "Nothing is waiting to be installed." }));
+  if (isNum(u.last_run_ts)) lines.push(h(p, { class: "row-meta", text: "Last checked " + when(u.last_run_ts, now) }));
+  const parts = [
+    h("span", { class: "row-status", "data-note-aim": reboot }, reboot ? levelIcon("watch") : icon("update", "lvl lvl-ok")),
+    h(reboot ? "span" : "div", { class: "row-main" }, h(p, { class: "row-title", text: title }), lines),
+  ];
+  if (!reboot) { box.append(...parts); return; }
+  box.classList.add("has-note");
+  box.append(noteButton("row-btn", ["update.reboot"], () => ({
+    level: "watch", title: "A restart is needed to finish updates", detail: "Some updates only take effect after a restart",
+    next: "Nothing changes until the server is restarted.", selfHeals: false,
+  }), parts));
 }
 
 // ---------------------------------------------------------------- journal
@@ -196,7 +299,10 @@ function renderJournal(st) {
         h("p", { class: "entry-title" },
           h("span", { text: e.title || "Something happened" }),
           lvl !== "info" ? h("span", { class: "entry-level" }, levelIcon(lvl === "good" ? "good" : lvl), h("span", { class: "sr-only", text: LEVEL_SAY[lvl] })) : null),
-        e.detail ? h("p", { class: "entry-detail", text: e.detail }) : null)));
+        e.detail ? h("p", { class: "entry-detail", text: e.detail }) : null,
+        // an entry may carry an address of its own: the thread of the agent that was asked
+        safeLink(e.link) ? h("a", { class: "entry-link", href: safeLink(e.link), target: "_blank", rel: "noopener noreferrer" },
+          h("span", { text: e.kind === "agent" ? "Open the thread" : "Open the link" }), icon("out")) : null)));
   }
   if (events.length > JOURNAL_SHORT) {
     box.append(h("button", {
@@ -306,6 +412,8 @@ export function renderSections(st) {
   renderJournal(st);
   renderBusy(st);
   renderMachine(st);
+  // the promise at the foot of the page says what is true for this Nadi
+  setText($("#foot-promise"), footPromise(st.actions));
   setText($("#foot-version"), st.version ? "Nadi " + st.version + "." : "");
 }
 

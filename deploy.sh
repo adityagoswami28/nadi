@@ -20,7 +20,7 @@
 # Needs on this computer: bash, ssh, rsync, curl, and python3 version 3.11 or newer.
 # Needs on the server: systemd, python3 version 3.11 or newer, curl, and ss (iproute2).
 #
-# Three decisions worth knowing:
+# Four decisions worth knowing:
 #
 # * Why a systemd USER service. It runs as your own user, not root, so the worst a bug
 #   can do is what that user can do, and nadi.service caps even that (memory, CPU,
@@ -38,6 +38,11 @@
 #   [deploy] closed on purpose (the server's home network address, say). Getting no
 #   answer there is the proof that Nadi can only be reached where you meant. If it ever
 #   does answer, the script stops Nadi and tells you.
+#
+# * Why the https address is checked but never set up here. [deploy] https is the address
+#   Tailscale Serve gives Nadi. Serve is switched on with one sudo command on the server,
+#   once, and it stays on across restarts. This script never uses sudo, so it only looks:
+#   when Serve is missing it prints that command and leaves the step to you.
 #
 # Works with the old bash 3.2 that macOS ships. Does not need zsh.
 
@@ -57,9 +62,15 @@ BIND=""                               # [server] bind: every address Nadi may li
 CHECK=""                              # [deploy] check: Nadi must answer here from this computer
 NAME=""                               # [deploy] name: a nicer name for the same address (only printed)
 CLOSED=""                             # [deploy] closed: Nadi must NOT answer on these, space-separated
+HTTPS=""                              # [deploy] https: the address Tailscale Serve gives Nadi, as https://name[:port]
+HTTPS_HOST=""                         #   the name in it
+HTTPS_PORT=""                         #   the port in it (443 when it names none)
+ACT_SERVE="none"                      # the agent button: "none" (not set up), else [actions] serve as "true" or "false"
+ALERT_FILES=()                        # [[alerts.to]] token_file and chat_file, as "token:<path>" or "chat:<path>"
 
 SSH_OPTS=(-o ConnectTimeout=10)
-FAILED=0
+FAILED=0                              # how many checks failed
+HTTPS_FAILED=0                        # how many of those were about the https address
 EXPOSED=0
 
 # ---------------------------------------------------------------- small helpers
@@ -67,8 +78,9 @@ EXPOSED=0
 say()  { printf '%s\n' "$*"; }
 step() { printf '\n== %s\n' "$*"; }
 ok()   { printf '  \xe2\x9c\x93 %s\n' "$*"; }
-bad()  { printf '  \xe2\x9c\x97 %s\n' "$*"; FAILED=1; }
+bad()  { printf '  \xe2\x9c\x97 %s\n' "$*"; FAILED=$((FAILED+1)); }
 note() { printf '  ! %s\n' "$*"; }
+hint() { printf '    %s\n' "$*"; }     # a line that belongs to the mark above it
 die()  { printf '\n\xe2\x9c\x97 %s\n' "$*" >&2; exit 1; }
 
 # Run a bash script on the server:  on_server '<script>' [arg...]
@@ -117,6 +129,7 @@ if sys.version_info < (3, 11):
 
 import ipaddress
 import re
+import tomllib
 
 path, backend = sys.argv[1], sys.argv[2]
 sys.dont_write_bytecode = True
@@ -137,6 +150,29 @@ def address(value, where):
         fail("%s must be an IP address in quotes, not %r" % (where, value))
 
 
+def https_address(value):
+    """[deploy] https -> (host, port). Only "https://", a host name and at most a port: this
+    text ends up in a curl command here and in a command printed for the server."""
+    example = 'like "https://homelab.example.ts.net:10443"'
+    if not isinstance(value, str):
+        fail("[deploy] https must be an https address in quotes, %s" % example)
+    found = re.match(r"^https://([A-Za-z0-9.\-]{1,253})(?::([0-9]{1,5}))?/?$", value.strip())
+    if not found:
+        fail("[deploy] https must be https://, then a host name, then at most a port, %s. "
+             "It is %r" % (example, value))
+    host = found.group(1).lower().rstrip(".")
+    labels = host.split(".")
+    if not all(re.match(r"^[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?$", label) for label in labels):
+        fail("[deploy] https has %r, which is not a host name" % found.group(1))
+    if not re.search(r"[a-z]", labels[-1]):
+        fail("[deploy] https must use the server's name, not its address (%s): the certificate "
+             "Tailscale Serve answers with is made out to the name" % host)
+    port = int(found.group(2) or 443)
+    if not 1 <= port <= 65535:
+        fail("[deploy] https has port %d, which is not between 1 and 65535" % port)
+    return host, port
+
+
 try:
     found = config.read_file(path)
 except config.ConfigError as exc:
@@ -145,7 +181,7 @@ if found is None:
     sys.exit("there is no settings file at %s" % path)
 
 server, deploy = found["server"], found["deploy"]
-known = ("ssh_host", "check", "name", "closed")
+known = ("ssh_host", "check", "name", "https", "closed")
 for key in deploy:
     if key not in known:
         fail("[deploy] has an unknown key %r (known: %s)" % (key, ", ".join(known)))
@@ -174,6 +210,17 @@ if name and name.lower().rstrip(".") not in (server["hosts"] or []) + bind:
     fail("[deploy] name is %s, but [server] hosts does not list it, so Nadi would refuse a browser "
          "that asks for it" % name)
 
+https, https_host, https_port = "", "", ""
+if "https" in deploy:
+    https_host, https_port = https_address(deploy["https"])
+    if https_host not in (server["hosts"] or []):
+        fail("[deploy] https uses the name %s, but [server] hosts does not list it, so Nadi would "
+             "refuse a browser that asks for it. Add it to hosts." % https_host)
+    if https_port == port:
+        fail("[deploy] https uses port %d, which is Nadi's own ([server] port). Give Tailscale Serve "
+             "a port of its own, such as 10443, so the plain http address keeps working." % port)
+    https = "https://%s" % https_host + ("" if https_port == 443 else ":%d" % https_port)
+
 closed = deploy.get("closed", [])
 if not isinstance(closed, list):
     fail('[deploy] closed must be a list, like ["192.168.1.20"]')
@@ -189,10 +236,42 @@ print("BIND=%s" % " ".join(bind))
 print("CHECK=%s" % check)
 print("NAME=%s" % name)
 print("CLOSED=%s" % " ".join(closed))
+print("HTTPS=%s" % https)
+print("HTTPS_HOST=%s" % https_host)
+print("HTTPS_PORT=%s" % https_port)
+
+# Is the agent button set up, and do the settings say Tailscale Serve stands in front of Nadi?
+# "none": no button. Otherwise "true" or "false": [actions] serve.
+with open(path, "rb") as fh:
+    acts = tomllib.load(fh).get("actions")
+acts = acts if isinstance(acts, dict) else {}
+print("ACT_SERVE=%s" % ("none" if not (acts.get("allow") and isinstance(acts.get("agent"), dict))
+                        else "true" if acts.get("serve") is True else "false"))
+
+# The files that hold the alert secrets. Only their paths are read here, never what is in
+# them: after the copy, the deploy looks on the server whether each one is there and closed
+# to other accounts. The backend's check above has already judged the [alerts] table, so
+# this does not judge it again. A path that would not travel safely on one line is skipped.
+with open(path, "rb") as fh:
+    alerts = tomllib.load(fh).get("alerts")
+targets = alerts.get("to") if isinstance(alerts, dict) else None
+seen = set()
+for target in targets if isinstance(targets, list) else []:
+    if not isinstance(target, dict):
+        continue
+    for key, what in (("token_file", "token"), ("chat_file", "chat")):
+        value = target.get(key)
+        if not isinstance(value, str) or not value.strip() or not value.isprintable() or len(value) > 1024:
+            continue
+        value = value.strip()
+        if (what, value) not in seen:
+            seen.add((what, value))
+            print("ALERT_FILE=%s:%s" % (what, value))
 PY
 
 load_settings() {
   local out="" key value
+  ALERT_FILES=()
   if [ -z "$CONFIG" ] && [ -f "$HERE/nadi.toml" ]; then CONFIG="$HERE/nadi.toml"; fi
   [ -n "$CONFIG" ] || die "No settings file yet. Make one from the example and put your server in it:
     cp nadi.example.toml nadi.toml
@@ -210,6 +289,11 @@ load_settings() {
       CHECK)    CHECK="$value" ;;
       NAME)     NAME="$value" ;;
       CLOSED)   CLOSED="$value" ;;
+      HTTPS)      HTTPS="$value" ;;
+      HTTPS_HOST) HTTPS_HOST="$value" ;;
+      HTTPS_PORT) HTTPS_PORT="$value" ;;
+      ACT_SERVE)  ACT_SERVE="$value" ;;
+      ALERT_FILE) ALERT_FILES+=("$value") ;;
     esac
   done <<EOF
 $out
@@ -262,7 +346,249 @@ check_remote() {  # check_remote <tries>
   bad "no healthy answer from this computer ($url/api/health)"
 }
 
-# 3. From this computer, at every [deploy] closed address. These must NOT answer.
+# 3. From this computer, at the [deploy] https address: the one Tailscale Serve gives Nadi.
+#    Serve runs inside Tailscale on the server, takes the https request, and passes it to
+#    Nadi at 127.0.0.1 as plain http. Switching it on needs sudo, so this script only looks.
+
+# One request to the https address. True when the answer is healthy; either way it leaves
+# curl's exit code in HTTPS_RC and the HTTP status in HTTPS_CODE, for the explanation.
+HTTPS_RC=0
+HTTPS_CODE=""
+https_try() {
+  local out="" nl=$'\n'
+  HTTPS_RC=0
+  out="$(curl -s -m 8 -w '\n%{http_code}' "$HTTPS/api/health" 2>/dev/null)" || HTTPS_RC=$?
+  HTTPS_CODE="${out##*$nl}"
+  [ "$HTTPS_RC" -eq 0 ] && [ "$HTTPS_CODE" = "200" ] && looks_healthy "${out%$nl*}"
+}
+
+# Runs on the server: what does Tailscale Serve do with our https port? Reading that needs
+# no sudo. Args: the name and the port of the https address, then Nadi's own port.
+# It prints one word, then tab-separated details:
+#   set            that name and port are passed on to Nadi
+#   unset          nothing is served on that port
+#   elsewhere      the port is served, but not to Nadi (then: the name and port, and where it goes)
+#   no-tailscale   there is no tailscale program on the server
+#   unknown        Tailscale gave no answer that could be read
+# and more lines, one for each thing that must not be:
+#   funnel <name:port>          Tailscale Funnel opens that address to the whole internet, and it ends at Nadi
+#   forward <port>              a raw forwarder (tailscale serve --tcp or --tls-terminated-tcp) ends at Nadi
+#   shared <name:port> <path>   something else is served at a path beside Nadi, on Nadi's own address
+IFS= read -r -d '' SERVE_SH <<'SH' || true
+command -v tailscale >/dev/null 2>&1 || { echo "no-tailscale"; exit 0; }
+conf="$(tailscale serve status --json 2>/dev/null </dev/null)" || { echo "unknown"; exit 0; }
+prog="$(cat <<'PY'
+import json
+import sys
+
+conf_text, host, port, nadi = sys.argv[1:5]
+try:
+    conf = json.loads(conf_text) or {}
+    if not isinstance(conf, dict):
+        raise ValueError(conf)
+except ValueError:
+    print("unknown")
+    sys.exit(0)
+
+
+def table(value):
+    return value if isinstance(value, dict) else {}
+
+
+def clean(value):
+    return "".join(ch for ch in str(value) if ch.isprintable() and ch != "\t")[:200] or "-"
+
+
+to_nadi = ("http://127.0.0.1:" + nadi, "http://localhost:" + nadi, "127.0.0.1:" + nadi, "localhost:" + nadi)
+state, detail, public, forwards, shared = "unset", "", [], [], []
+# A Serve started without --bg lives under "Foreground" while its terminal is open. It counts too.
+for part in [conf] + [table(v) for v in table(conf.get("Foreground")).values()]:
+    for hostport, web in table(part.get("Web")).items():
+        handlers = table(table(web).get("Handlers"))
+        targets = [str(table(h).get("Proxy") or "").rstrip("/").lower() for h in handlers.values()]
+        root = str(table(handlers.get("/")).get("Proxy") or "").rstrip("/").lower()
+        if any(t in to_nadi for t in targets) and table(part.get("AllowFunnel")).get(hostport):
+            public.append(hostport)
+        if root in to_nadi:
+            shared.extend((hostport, path) for path in handlers if path != "/")
+        if str(hostport).rsplit(":", 1)[-1] != port:
+            continue
+        if str(hostport).lower() == "%s:%s" % (host, port) and root in to_nadi:
+            state = "set"
+        elif state != "set":
+            state, detail = "elsewhere", "%s\t%s" % (clean(hostport), clean(root))
+    # A raw forwarder passes bytes on untouched: nothing takes a typed login header out, and
+    # everything arrives at Nadi from this machine itself.
+    for tcp_port, entry in table(part.get("TCP")).items():
+        if str(table(entry).get("TCPForward") or "").strip().lower() in to_nadi:
+            forwards.append(tcp_port)
+            public.extend(hp for hp, on in table(part.get("AllowFunnel")).items()
+                          if on and str(hp).rsplit(":", 1)[-1] == str(tcp_port))
+    if state == "unset" and port in table(part.get("TCP")):
+        state, detail = "elsewhere", "port %s\t-" % port
+print(state + ("\t" + detail if detail else ""))
+for hostport in dict.fromkeys(public):
+    print("funnel\t" + clean(hostport))
+for tcp_port in dict.fromkeys(forwards):
+    print("forward\t" + clean(tcp_port))
+for hostport, path in dict.fromkeys(shared):
+    print("shared\t%s\t%s" % (clean(hostport), clean(path)))
+PY
+)"
+python3 -c "$prog" "$conf" "$1" "$2" "$3" 2>/dev/null || echo "unknown"
+SH
+
+# The one command that sets Serve up. It is printed, never run: it needs sudo.
+serve_command() {
+  printf 'sudo tailscale serve --bg --https=%s http://127.0.0.1:%s' "$HTTPS_PORT" "$PORT"
+}
+
+# Why curl got no healthy answer although Serve is set up, in a sentence.
+https_reason() {
+  case "$HTTPS_RC:$HTTPS_CODE" in
+    6:*)   hint "This computer could not look up the name $HTTPS_HOST. Is Tailscale running here, with MagicDNS on?" ;;
+    7:*|28:*) hint "This computer could not connect. Is it on the same tailnet as the server?" ;;
+    35:*|51:*|58:*|60:*)
+           hint "The certificate was not accepted. Tailscale fetches it on the first request, which"
+           hint "can take a minute: try  ./deploy.sh status  again." ;;
+    0:403) hint "Nadi refused the name $HTTPS_HOST. The settings on the server must list it in [server] hosts." ;;
+    0:502) hint "Serve answered, but Nadi did not answer Serve at 127.0.0.1:$PORT." ;;
+    0:*)   hint "The answer was HTTP $HTTPS_CODE, not a healthy one." ;;
+    *)     hint "curl gave up with exit code $HTTPS_RC." ;;
+  esac
+}
+
+bad_https() { bad "$@"; HTTPS_FAILED=$((HTTPS_FAILED+1)); }
+
+check_https() {  # check_https <tries>
+  local tries="$1" i=1 good=0 serve="" state="unknown" detail="" where="" funnel="" forward="" shared="" word a b f tab=$'\t'
+  if [ -z "$HTTPS" ]; then
+    note "no [deploy] https address in the settings file: https was not tested"
+    return 0
+  fi
+  if https_try; then good=1; fi
+  serve="$(on_server "$SERVE_SH" "$HTTPS_HOST" "$HTTPS_PORT" "$PORT" 2>/dev/null)" || serve="unknown"
+  while IFS="$tab" read -r word a b; do
+    case "$word" in
+      funnel) funnel="$funnel $a" ;;
+      forward) forward="$forward $a" ;;
+      shared) shared="$shared $a$b" ;;
+      set|unset|elsewhere|no-tailscale|unknown) state="$word"; detail="$a"; where="$b" ;;
+    esac
+  done <<EOF
+$serve
+EOF
+
+  # A Serve that is set up may still need a moment: its certificate is fetched on the first
+  # request. One that is not set up will not start answering, so there is nothing to wait for.
+  if [ "$good" -eq 0 ] && [ "$state" = "set" ]; then
+    while [ "$i" -lt "$tries" ]; do
+      sleep 3
+      if https_try; then good=1; break; fi
+      i=$((i+1))
+    done
+  fi
+
+  if [ "$good" -eq 1 ]; then
+    ok "answers over https from this computer ($HTTPS)"
+    # A browser runs a service worker on https only, so this is the address where the page
+    # can keep a copy of itself for a time without the network. Look that the worker is served.
+    if [ -f "$HERE/web/sw.js" ]; then
+      if curl -fsS -m 8 "$HTTPS/sw.js" 2>/dev/null | grep -q 'NADI_BUILD'; then
+        ok "the page's service worker is served there (the page can open without the network)"
+      else
+        bad_https "the page's service worker did not come from $HTTPS/sw.js"
+      fi
+    fi
+  else
+    bad_https "no healthy answer over https from this computer ($HTTPS/api/health)"
+    case "$state" in
+      unset)
+        hint "Tailscale Serve is not set up for port $HTTPS_PORT on the server. Set it up there, once:"
+        hint "  $(serve_command)"
+        hint "It needs sudo that one time and then survives restarts. This script never runs"
+        hint "sudo, so the step is yours. Afterwards  ./deploy.sh status  shows it answering." ;;
+      set)
+        hint "Tailscale Serve is set up for it on the server, but it does not answer here."
+        https_reason ;;
+      elsewhere)
+        if [ "$where" = "-" ] || [ -z "$where" ]; then
+          hint "Tailscale Serve already uses port $HTTPS_PORT on the server for something else."
+        else
+          hint "Tailscale Serve already uses port $HTTPS_PORT on the server: $detail goes to $where,"
+          hint "not to Nadi at http://127.0.0.1:$PORT."
+        fi
+        hint "See it there with  tailscale serve status . Then choose another port in [deploy] https,"
+        hint "or point that one at Nadi:  $(serve_command)" ;;
+      no-tailscale)
+        hint "There is no tailscale program on the server. The https address comes from Tailscale"
+        hint "Serve, so it needs Tailscale there." ;;
+      *)
+        hint "\"tailscale serve status\" gave nothing readable on the server, so this script cannot tell"
+        hint "whether Serve is set up. Is Tailscale running there? If Serve is missing, set it up once:"
+        hint "  $(serve_command)"
+        hint "It needs sudo that one time and then survives restarts. This script never runs sudo." ;;
+    esac
+  fi
+
+  # Funnel is Serve opened to the whole internet. Nadi has no login, so that is never right.
+  for f in $funnel; do
+    bad_https "Tailscale Funnel is on for $f: anyone on the internet can open Nadi there"
+    if [ "${forward#* ${f##*:}}" != "$forward" ]; then
+      hint "Nadi has no login. Turn Funnel off on the server ( tailscale funnel status  shows it)."
+    else
+      hint "Nadi has no login. Turn Funnel off on the server:  sudo tailscale funnel --https=${f##*:} off"
+    fi
+  done
+
+  # A raw forwarder hands Nadi the bytes as they came. Nadi knows who is asking through Serve
+  # only because Serve writes the login itself; through a forwarder anyone could write it.
+  for f in $forward; do
+    bad_https "Tailscale forwards port $f straight to Nadi (a raw TCP forwarder, not Serve's https)"
+    hint "Everything through it reaches Nadi as if it came from the server itself. Take it away on"
+    hint "the server ( tailscale serve status  shows it), and use the https address:  $(serve_command)"
+  done
+
+  # Pages served on the same name and port count as Nadi's own page to a browser.
+  for f in $shared; do
+    bad_https "something else is served beside Nadi on its own address: $f"
+    hint "A browser treats every page on one name and port as the same site, so that page could"
+    hint "press Nadi's button. Give it a port of its own on the server ( tailscale serve status )."
+  done
+}
+
+# The agent button and the https address: do the settings fit together, and does the button
+# know this computer there? Remarks only: none of this fails a deploy.
+check_button() {
+  local me=""
+  [ "$ACT_SERVE" = "none" ] && return 0
+  if [ -z "$HTTPS" ]; then
+    if [ "$ACT_SERVE" = "true" ]; then
+      note "[actions] serve is true, but there is no [deploy] https address to test it at"
+    fi
+    return 0
+  fi
+  if [ "$ACT_SERVE" = "false" ]; then
+    note "the agent button will not show at the https address: [actions] serve is not true"
+    hint "At that address every request reaches Nadi through Tailscale Serve. Nadi believes the"
+    hint "login Serve writes only when the settings say so. Add  serve = true  under [actions]."
+    return 0
+  fi
+  me="$(curl -fsS -m 8 "$HTTPS/api/me" 2>/dev/null)" || me=""
+  case "$me" in
+    *'"can_act":true'*)
+      ok "at the https address, Nadi knows this computer and it may ask an agent" ;;
+    *'"why":"not-allowed"'*)
+      note "at the https address, Nadi knows this computer, but its login is not in [actions] allow" ;;
+    *'"why":"unknown-device"'*)
+      note "at the https address, Nadi could not tell who this computer is, so it may not ask an agent"
+      hint "Nadi believes Serve only when Serve runs as root and points at 127.0.0.1:$PORT." ;;
+    *)
+      note "the https address gave no answer about who is asking (/api/me)" ;;
+  esac
+}
+
+# 4. From this computer, at every [deploy] closed address. These must NOT answer.
 #    curl's exit code says why it failed: 7 = connection refused, 28 = timed out.
 check_closed() {
   local addr rc code url
@@ -287,7 +613,7 @@ check_closed() {
   done
 }
 
-# 4. The same thing seen from the server: which addresses is the port bound to?
+# 5. The same thing seen from the server: which addresses is the port bound to?
 #    This works even when this computer is somewhere it cannot see the closed addresses at all.
 check_listeners() {
   local lines="" line addr a allowed wide=""
@@ -312,6 +638,78 @@ check_listeners() {
   else
     ok "bound only to: $(printf '%s' "$lines" | tr '\n' ' ')"
   fi
+}
+
+# 6. The files that hold the alert secrets ([[alerts.to]] token_file and chat_file). They
+#    are made by hand on the server and never travel with a deploy, so a deploy can only
+#    look: is each one there, and closed to the other accounts on the machine? What it
+#    finds is a remark and never a failure, because a chat file may be made later, and
+#    Nadi itself skips a target it cannot read and still sends to the others. Only names
+#    and permissions are read, never what is in a file.
+IFS= read -r -d '' ALERT_FILES_SH <<'SH' || true
+dir="$1"; shift
+for item in "$@"; do
+  what="${item%%:*}"; path="${item#*:}"; mode=""
+  case "$path" in
+    "~/"*) full="$HOME/${path#??}" ;;
+    /*)    full="$path" ;;
+    *)     printf 'relative\t%s\t%s\t-\n' "$what" "$path"; continue ;;
+  esac
+  case "$full" in
+    "$HOME/$dir/backend/"*|"$HOME/$dir/web/"*) printf 'inside\t%s\t%s\t-\n' "$what" "$path"; continue ;;
+  esac
+  if [ ! -e "$full" ]; then
+    state="missing"
+  elif [ ! -f "$full" ] || [ ! -r "$full" ]; then
+    state="unreadable"
+  else
+    mode="$(stat -L -c %a -- "$full" 2>/dev/null)" || mode=""
+    case "$mode" in
+      "")  state="unknown" ;;
+      *00) if [ -s "$full" ]; then state="good"; else state="empty"; fi ;;
+      *)   state="open" ;;
+    esac
+  fi
+  printf '%s\t%s\t%s\t%s\n' "$state" "$what" "$path" "${mode:--}"
+done
+SH
+
+check_alert_files() {
+  local out="" state what path mode label tab=$'\t'
+  if [ "${#ALERT_FILES[@]}" -eq 0 ]; then return 0; fi
+  if ! out="$(on_server "$ALERT_FILES_SH" "$REMOTE_DIR" "${ALERT_FILES[@]}" 2>/dev/null)"; then
+    note "could not look at the alert files on the server"
+    return 0
+  fi
+  while IFS="$tab" read -r state what path mode; do
+    [ -n "$state" ] || continue
+    label="the alert $what file $path"
+    case "$state" in
+      good)    ok "$label is on the server, readable by your user only" ;;
+      missing)
+        if [ "$what" = "chat" ]; then
+          note "$label is not on the server yet. That is fine before the first setup:"
+          hint "\"python3 -m nadi.alerts chat\" makes it (docs/alerts.md). Until then that target is skipped."
+        else
+          note "$label is not on the server yet: no alert goes to that target until it is"
+          hint "there (docs/alerts.md says how to make it)."
+        fi ;;
+      open)
+        note "$label can be read by other accounts on the server (mode $mode)."
+        hint "Close it there:  chmod 600 $path" ;;
+      empty)      note "$label is empty" ;;
+      unreadable) note "$label is on the server, but your user cannot read it as a file" ;;
+      relative)
+        note "$label is not a full path. Start it with ~/ or with /, so it does not"
+        hint "depend on the folder Nadi runs in." ;;
+      inside)
+        note "$label sits in a folder that every deploy replaces, and ~/$REMOTE_DIR/web is"
+        hint "served to browsers. Keep it somewhere else, such as ~/.config/nadi/" ;;
+      *)          note "$label: its permissions could not be read" ;;
+    esac
+  done <<EOF
+$out
+EOF
 }
 
 # ---------------------------------------------------------------- deploy
@@ -403,11 +801,15 @@ step_verify() {
   fi
   if [ "$FAILED" -eq 0 ]; then
     check_remote 10         # up to about 30 s
+    check_https 5
   else
     check_remote 1          # it is not even up locally: no point waiting
+    check_https 1
   fi
+  check_button
   check_closed
   check_listeners
+  check_alert_files
 
   # A program that starts, answers once and then crashes would pass the checks above
   # while systemd restarts it every 5 s. Same process as at the start = it stayed up.
@@ -444,12 +846,17 @@ cmd_deploy() {
   step_install_unit
   step_verify
 
-  if [ "$FAILED" -ne 0 ]; then
+  # Nadi's own log says nothing about Tailscale Serve, so it is shown only when something
+  # other than the https address failed.
+  if [ "$FAILED" -gt "$HTTPS_FAILED" ]; then
     show_journal_tail
     die "Deploy finished with problems (the lines marked above)."
   fi
 
   step "Nadi is up. Open it"
+  if [ -n "$HTTPS" ] && [ "$HTTPS_FAILED" -eq 0 ]; then
+    say "  $HTTPS     (https: the one to add to a phone's home screen)"
+  fi
   if [ -n "$NAME" ]; then
     say "  http://$NAME:$PORT"
   fi
@@ -458,6 +865,12 @@ cmd_deploy() {
   fi
   say "  It listens only on: $BIND"
   say "  Anything that cannot reach one of those addresses cannot open it, on purpose."
+  if [ -n "$HTTPS" ] && [ "$HTTPS_FAILED" -eq 0 ]; then
+    say "  The https address goes through Tailscale Serve, which only devices in your tailnet reach."
+  fi
+  if [ "$HTTPS_FAILED" -ne 0 ]; then
+    die "Nadi is up over plain http, but its https address is not right yet (the lines marked above)."
+  fi
 }
 
 # ---------------------------------------------------------------- status / logs / undo
@@ -506,6 +919,8 @@ cmd_status() {
   step "Who can reach it"
   check_local 1
   check_remote 2
+  check_https 2
+  check_button
   check_closed
   check_listeners
   if [ "$FAILED" -ne 0 ]; then exit 1; fi
@@ -539,6 +954,17 @@ cmd_undo() {
   say "  Kept: ~/$REMOTE_DIR/data (Nadi's history). A new deploy picks it up again."
   say "  To delete that too (cannot be undone):"
   say "    ssh $SSH_HOST 'rm -rf ~/$REMOTE_DIR'"
+  if [ -n "$HTTPS" ]; then
+    say ""
+    say "  Not touched: Tailscale Serve. If it was set up, $HTTPS still answers, with an"
+    say "  error now. Switching it off needs sudo, on the server:"
+    say "    sudo tailscale serve --https=$HTTPS_PORT off"
+  fi
+  if [ "${#ALERT_FILES[@]}" -gt 0 ]; then
+    say ""
+    say "  Not touched: the alert files you made on the server (the token and chat files"
+    say "  named in the settings file)."
+  fi
   if [ "$FAILED" -ne 0 ]; then exit 1; fi
 }
 

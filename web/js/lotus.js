@@ -10,7 +10,7 @@
 import { $, h, s, setText, setStyle, setAttr, reducedMotion } from "./dom.js";
 import { isNum, clamp, num, pct, temp, bytesOf } from "./format.js";
 import { icon } from "./icons.js";
-import { readVitals, effortWord, batteryWords } from "./vitals.js";
+import { readVitals, marks, effortWord, batteryWords } from "./vitals.js";
 
 const R0 = 25;                     // where petals start (the centre disc covers up to here)
 const RING_R = 143;
@@ -216,8 +216,9 @@ function say(text, hold = 5200) {
   noteTimer = setTimeout(() => { note.classList.remove("is-said"); setText(note, defaultNote); }, hold);
 }
 
-function deepBreath() {
-  if (reducedMotion() || !bloom.animate) return;
+/** One slow, deep breath: when the centre is tapped, and when the page comes back to life. */
+export function deepBreath() {
+  if (reducedMotion() || !bloom?.animate || resting()) return;
   const t = { duration: 4200, easing: "cubic-bezier(.37,0,.2,1)" };
   bloom.animate([{ transform: "scale(1)" }, { transform: "scale(1.07) rotate(3deg)", offset: 0.42 }, { transform: "scale(1)" }], t);
   orbMood.animate([{ transform: "scale(1)" }, { transform: "scale(1.32)", offset: 0.42 }, { transform: "scale(1)" }], t);
@@ -268,13 +269,16 @@ const HEAT = {
 /** The colour of a temperature: cool teal, through gold, to red. Returns [r, g, b]. */
 export function heatColor(c, theme = document.documentElement.dataset.theme) {
   const stops = HEAT[theme === "dark" ? "dark" : "light"];
+  // gold just under "watch", orange just under "warn", red at "critical": the marks this server uses
+  const [watch, warn, crit] = marks().cpu_temp;
+  const at = [50, 50 + (watch - 52) * 4 / 7, watch - 2, warn - 2, crit];
   if (!isNum(c)) return stops[0][1];
-  if (c <= stops[0][0]) return stops[0][1];
+  if (c <= at[0]) return stops[0][1];
   for (let i = 1; i < stops.length; i++) {
-    if (c <= stops[i][0]) {
-      const [t0, a] = stops[i - 1], [t1, b] = stops[i];
-      const f = (c - t0) / (t1 - t0);
-      return a.map((v, k) => Math.round(v + (b[k] - v) * f));
+    if (c <= at[i]) {
+      const a = stops[i - 1][1], b = stops[i][1];
+      const f = (c - at[i - 1]) / (at[i] - at[i - 1] || 1);
+      return a.map((v, k) => Math.round(v + (b[k] - v) * Math.min(1, Math.max(0, f))));
     }
   }
   return stops[stops.length - 1][1];

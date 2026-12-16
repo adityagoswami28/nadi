@@ -69,6 +69,11 @@ export function clear(el) {
 export const reducedMotion = () =>
   typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+/** Whether changed() would say yes, without remembering the answer: for looking before a change is made. */
+export function differs(el, data) {
+  return el.__sig !== JSON.stringify(data ?? null);
+}
+
 /** Re-render a list only when its data really changed. */
 export function changed(el, data) {
   const sig = JSON.stringify(data ?? null);

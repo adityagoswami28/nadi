@@ -1,0 +1,28 @@
+/* Nadi: how things move. One set of timings and curves for the whole page, so every part
+   moves like the same page. Read docs/design.md before adding a new movement.
+
+   The rules, in short:
+   1. A movement says what changed. Nothing moves for decoration.
+   2. A thing comes from where it belongs: a note grows out of its row, a sheet rises from the edge.
+   3. Arriving is slower than leaving.
+   4. Only what is alive repeats: the lotus breathes, the live dot beats. Nothing else loops.
+   5. Move with transform and opacity. Never animate layout on a phone.
+   6. With "reduce motion" on, things appear and disappear without travelling (app.css ends
+      with the rule that enforces it). */
+
+:root {
+  --t-quick: 120ms;      /* a press, a leave */
+  --t-base: 220ms;       /* an arrival: a note, a row, a word */
+  --t-slow: 420ms;       /* a change of mood, a figure settling */
+  --t-breath: 900ms;     /* one beat of the pulse */
+  --ease-out: cubic-bezier(.22, .8, .24, 1);    /* arriving */
+  --ease-in: cubic-bezier(.5, 0, .8, .3);       /* leaving */
+  /* a soft spring for things that settle into place (a note, a button changing shape) */
+  --spring: linear(0, .34 8%, .76 19%, 1.02 33%, 1.045 41%, 1.012 56%, .996 72%, 1);
+  --stagger: 36ms;       /* between items that arrive one after another */
+}
+
+/* arrivals other parts can share */
+@keyframes rise-in { from { opacity: 0; transform: translateY(6px); } }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes settle-in { from { opacity: 0; transform: scale(.96); } }

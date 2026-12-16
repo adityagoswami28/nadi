@@ -60,9 +60,13 @@ def run(argv, timeout):
 
 # ---------------------------------------------------------------- systemd
 
+# Restart and NRestarts ride along in the same call: they say whether systemd brings a service
+# back by itself, which is what "what happens next" needs to know about one that is down.
+# InvocationID is the id of the unit's latest run: demos.stopped_by tells by it whether a service
+# that is down is still the run someone stopped. It stays inside Nadi.
 _SHOW_PROPS = ("Id,LoadState,ActiveState,SubState,Result,ExecMainStatus,ExecMainStartTimestamp,"
                "ExecMainExitTimestamp,ActiveEnterTimestamp,StateChangeTimestamp,MemoryCurrent,"
-               "NextElapseUSecRealtime,LastTriggerUSec")
+               "NextElapseUSecRealtime,LastTriggerUSec,Restart,NRestarts,InvocationID")
 
 
 def parse_show(text):
@@ -102,8 +106,38 @@ def systemctl_show(units, user):
     return parse_show(res[1])
 
 
+def auto_restart(props):
+    """Does systemd start this service again by itself after it went down? -> True, False or None.
+
+    True for `Restart=always` and `on-failure`, which cover every unclean ending. False for `no`.
+    The settings in between (`on-success`, `on-abnormal`, `on-abort`, `on-watchdog`) bring it back
+    after some endings and not after others, so for them the honest answer is None, as it is for
+    a unit that is not there and for an answer without the property."""
+    if not props or props.get("LoadState") == "not-found":
+        return None
+    restart = props.get("Restart")
+    if restart in ("always", "on-failure"):
+        return True
+    if restart == "no":
+        return False
+    return None
+
+
+def restart_count(props):
+    """How often systemd has started the service again since it was last started by hand
+    (`NRestarts`). None when the unit is not there or the number is missing or odd."""
+    if not props or props.get("LoadState") == "not-found":
+        return None
+    text = props.get("NRestarts") or ""
+    # isdigit alone would let through digits of other scripts, which int() also reads.
+    if not (text.isascii() and text.isdigit()) or len(text) > 9:
+        return None
+    return int(text)
+
+
 def service_from_props(spec, props):
-    """One entry of the API's `services` list from a unit's properties."""
+    """One entry of the API's `services` list from a unit's properties. `stopped_by` is filled
+    in by the caller, which knows what was stopped through Nadi."""
     state = props.get("ActiveState") if props else None
     if props and props.get("LoadState") == "not-found":
         state = "missing"
@@ -121,7 +155,9 @@ def service_from_props(spec, props):
         if mem is not None and mem >= 2 ** 63:
             mem = None
     return {"key": spec["key"], "label": spec["label"], "what": spec.get("what", ""),
-            "scope": spec["scope"], "state": state, "ok": ok, "since": since, "mem": mem}
+            "scope": spec["scope"], "state": state, "ok": ok, "since": since, "mem": mem,
+            "auto_restart": auto_restart(props), "restarts": restart_count(props),
+            "stopped_by": None}
 
 
 def job_from_props(spec, timer, service, known=None):

@@ -34,6 +34,8 @@ const ICONS = {
   net: `<g ${A}><path d="M3.4 9.6a12.6 12.6 0 0 1 17.2 0"/><path d="M6.5 13.1a8.1 8.1 0 0 1 11 0"/><path d="M9.6 16.4a3.7 3.7 0 0 1 4.8 0"/></g><circle cx="12" cy="19.3" r="1.1" fill="currentColor"/>`,
   update: `<g ${A}><path d="M19.6 12a7.6 7.6 0 1 1-2.6-5.7"/><path d="M19.8 4.4v4.2h-4.2"/></g>`,
   job: `<g ${A}><path d="M18.6 14.6A7.6 7.6 0 0 1 9.4 5.4a7.6 7.6 0 1 0 9.2 9.2z"/></g>`,
+  // someone stopped or started a demo from this page: a switch that was flipped
+  action: `<g ${A}><path d="M8 7.3h8c2.7 0 4.7 2 4.7 4.7s-2 4.7-4.7 4.7H8c-2.7 0-4.7-2-4.7-4.7s2-4.7 4.700-4.700z"/></g><circle cx="15.800" cy="12" r="2.100" fill="currentColor"/>`,
   nadi: `<g ${A}><path d="M2.8 15.4c2.4 0 2.5-4.8 4.7-4.8s2.4 4.8 4.6 4.8 2.3-4.8 4.5-4.8 2.3 4.8 4.6 4.8"/></g><circle cx="7.5" cy="6.4" r="1.2" fill="currentColor"/><circle cx="12" cy="5.2" r="1.2" fill="currentColor"/><circle cx="16.5" cy="6.4" r="1.2" fill="currentColor"/>`,
 
   // --- small helpers
@@ -53,6 +55,18 @@ const ICONS = {
   device: `<g ${A}><rect x="3.6" y="5" width="16.8" height="11" rx="2"/><path d="M9 20h6M12 16v4"/></g>`,
   direct: `<g ${A}><path d="M4 12h16M14.6 6.6L20 12l-5.4 5.4"/></g>`,
   relay: `<g ${A}><path d="M3.6 16.6c2.6 0 3-9.2 6-9.2s2.8 9.2 5.4 9.2 2.6-4.6 5.4-4.6"/></g>`,
+
+  // --- the note and the agent (agent is also a journal kind: a lens held over the pulse)
+  agent: `<g ${A}><circle cx="10.7" cy="10.7" r="6.5"/><path d="M15.5 15.5l4.9 4.9"/><path d="M7.7 11c.9 0 .9-1.9 1.7-1.9s1 3.4 1.8 3.4.9-1.5 2.5-1.5"/></g>`,
+  mend: `<g ${A}><path d="M12 20.4v-8"/><path d="M12 15c-3.6.2-5.9-1.6-6.5-5.1 3.6-.4 5.9 1.4 6.5 5.1z"/><path d="M12 12.4c0-3.9 2.2-6.3 6.5-6.9.2 4.3-2 6.7-6.5 6.9z"/></g>`,
+  person: `<g ${A}><circle cx="12" cy="8.2" r="3.5"/><path d="M5.2 19.8c.7-4 3.3-6 6.8-6s6.1 2 6.8 6"/></g>`,
+  out: `<g ${A}><path d="M7.4 16.6l9.2-9.2"/><path d="M9.4 7.2h7.4v7.4"/></g>`,
+  close: `<g ${A}><path d="M6.8 6.8l10.4 10.4M17.2 6.8L6.8 17.2"/></g>`,
+
+  // --- demos: one started in a terminal, and the two things a button there does
+  terminal: `<g ${A}><rect x="3.2" y="5.2" width="17.6" height="13.6" rx="2.6"/><path d="M7.4 9.800l2.800 2.200-2.800 2.200M12.800 14.600h3.800"/></g>`,
+  stop: `<g ${A}><rect x="6.2" y="6.2" width="11.6" height="11.6" rx="2.8"/></g>`,
+  start: `<g ${A}><path d="M8.400 5.600c3.400 1.900 6.600 4 9.600 6.400-3 2.400-6.200 4.500-9.600 6.400z"/></g>`,
 };
 
 const ART_A = 'fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"';
@@ -72,6 +86,14 @@ const ART = {
     <g ${ART_A}><circle cx="24" cy="24" r="15.400"/><circle cx="24" cy="24" r="3.200"/><path d="M24 8.600v12.200M24 27.200v12.200M8.600 24h12.200M27.200 24h12.200M13.100 13.100l8.600 8.600M26.300 26.300l8.600 8.600M13.100 34.900l8.600-8.600M26.300 21.700l8.600-8.600"/></g>`,
   laptop: `<path class="art-dab" d="M12.600 13.600h22.800v15.200H12.600z"/>
     <g ${ART_A}><rect x="10.400" y="11.400" width="27.200" height="19.400" rx="2.600"/><path d="M5.200 37h37.600l-3.400-6.200H8.600z"/><path d="M20.600 34h6.800"/><path d="M19.400 21.600c1.400 0 1.500-2.800 2.800-2.800s1.400 2.800 2.700 2.800 1.400-2.800 2.700-2.800"/></g>`,
+  // the record: a leaf of a wall calendar, a mark for each day, one day ringed
+  calendar: `<path class="art-dab" d="M12.400 22.600h23.800v13.800c0 1.400-1 2.400-2.400 2.400H14.800c-1.400 0-2.400-1-2.400-2.400z"/>
+    <g ${ART_A}><path d="M12.800 11.800h22.400c1.900 0 3.200 1.300 3.200 3.200v21.400c0 1.900-1.300 3.200-3.200 3.200H12.800c-1.900 0-3.200-1.300-3.200-3.200V15c0-1.900 1.300-3.200 3.200-3.200z"/><path d="M9.600 19.800c9.400-.5 19.200-.5 28.800 0"/><path d="M17.200 8.400v6M30.800 8.400v6"/>
+    <path d="M16 26.400h.1M21.400 26.400h.1M26.800 26.400h.1M32.200 26.400h.1M16 33h.1M21.400 33h.1"/><circle cx="27.400" cy="33" r="2.600"/></g>`,
+  // demos: a paper boat, folded for the occasion and left afloat
+  boat: `<path class="art-dab" d="M16.400 25.800L24 11.800l7.600 14z"/>
+    <g ${ART_A}><path d="M5.600 25.800c12.200.5 24.600.5 36.800 0l-7.400 9.800H13z"/><path d="M15.400 26L24 10.400 32.600 26"/><path d="M24 10.400V26"/>
+    <path d="M5.400 41.200c2.400 0 2.600-2.200 4.800-2.200s2.400 2.200 4.800 2.200 2.600-2.200 4.800-2.200 2.400 2.200 4.800 2.200 2.600-2.200 4.800-2.200 2.400 2.200 4.800 2.200 2.600-2.200 4.800-2.200 2.400 2.200 3.600 2.200"/></g>`,
 };
 
 function make(markup, viewBox, cls) {

@@ -193,6 +193,67 @@ timeout_s     = 180     # give up on one measurement after this long
 [ping]
 internet = "1.1.1.1"    # an address (not a name) that tells whether the internet answers
 
+# ---------------------------------------------------------------- thresholds
+#
+# The marks behind the verdict. These are the defaults: leave the table out if they suit
+# your machine, or give only the keys you want to change.
+
+[thresholds]
+cpu_temp       = [80, 90, 97]   # CPU degrees for watch, warn, crit
+ssd_temp       = [70, 78, 83]   # SSD degrees for watch, warn, crit
+mem_available  = [15, 8, 4]     # free memory in percent: below these
+swap_used      = [50, 80]       # swap in use in percent for watch, warn
+disk_used      = [80, 90, 95]   # main disk in use in percent
+battery_health = 70             # watch below this percent of the battery's capacity when new
+battery_low    = 20             # on battery and below this percent: crit
+disk_days      = 14             # watch when the main disk is on course to fill within this many days
+
+# ---------------------------------------------------------------- alerts (off unless you add them)
+#
+# A short message to your phone when the verdict gets worse and when it is fine again.
+# The secret never goes in this file: it lives in a file on the server that only you can read.
+#
+# [alerts]
+# min_level  = "warn"                                   # "watch", "warn" or "crit"
+# recoveries = true                                     # also say when it is fine again
+# restarts   = true                                     # also say when the server woke up after a restart
+# link       = "https://homelab.example.ts.net:10443"   # what the message opens
+#
+# [[alerts.to]]
+# kind       = "telegram"
+# token_file = "~/.config/nadi/telegram.token"          # the bot token from @BotFather, chmod 600
+# chat_file  = "~/.config/nadi/telegram.chat"           # or: chat = "123456789"
+#
+# [[alerts.to]]
+# kind = "ntfy"
+# url  = "https://ntfy.sh/a-long-name-nobody-guesses"
+
+# ---------------------------------------------------------------- actions (off unless you add them)
+#
+# Without this table Nadi only reads. With it, the page can gain two things, each set up
+# by its own table below. Only the people listed in `allow` may press a button.
+#
+# [actions]
+# allow = ["you@example.com"]                           # Tailscale logins that may press a button
+# serve = true                                          # only with the https address (Tailscale Serve)
+#
+# "Ask an agent" on a failed item. It starts a thread in T3 Code.
+#
+# [actions.agent]
+# command  = "/home/you/.local/bin/t3"                  # the t3 program on the server
+# project  = "/home/you/projects/server-care"           # the T3 Code project the thread starts in
+# per_hour = 6
+#
+# A list of demo servers, each with a Stop button. A demo is a program of your own account
+# that listens on a TCP port and whose working folder is inside a folder below one of
+# `roots`. Nadi stops a systemd user service through systemd and can start it again. Any
+# other program gets a stop signal and cannot be started again from the page.
+# To see the list before anyone can stop anything, leave `allow` empty at first.
+#
+# [actions.demos]
+# roots = ["~/projects"]                                # 1 to 8 folders; not your home folder itself
+# never = ["wiki.service"]                              # units that are never listed
+
 # ---------------------------------------------------------------- deploy
 #
 # Read only by deploy.sh, on the computer you deploy from. Nadi itself ignores it.
@@ -207,6 +268,10 @@ check = "100.64.0.10"
 
 # Optional: a name for the same address. Only printed as the address to open.
 name = "homelab.example.ts.net"
+
+# Optional: the https address Tailscale Serve gives Nadi. deploy.sh checks it after a
+# deploy, and prints the command that sets Serve up when it is missing.
+# https = "https://homelab.example.ts.net:10443"
 
 # Addresses of the server where Nadi must NOT answer, like its home network address.
 # deploy.sh tries each one on purpose. An answer there means Nadi is open to more

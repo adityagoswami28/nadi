@@ -41,7 +41,7 @@ An address in `bind` that does not exist yet (a VPN that comes up late at boot) 
 
 ## `[[services]]`
 
-One block for each service to watch. A watched service that is down raises the verdict to "Needs a look".
+One block for each service to watch. A watched service that is down raises the verdict to "Needs a look". The one exception is a service that was stopped with Nadi's own Stop button (see [`[actions]`](#actions)): it shows as stopped, with who stopped it, and is no problem until it has run again.
 
 | Key | Type | Needed | What it does |
 |---|---|---|---|
@@ -156,6 +156,153 @@ Nadi can only measure folders its user may read.
 
 The router is also pinged. Nadi finds its address by itself.
 
+## `[thresholds]`
+
+The marks behind the verdict: how hot is too hot, how full is too full. Leave the table out and every mark keeps the
+default below. Give only the keys you want to change.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `cpu_temp` | three numbers, rising | `[80, 90, 97]` | CPU temperature in °C for watch, warn and crit. |
+| `ssd_temp` | three numbers, rising | `[70, 78, 83]` | SSD temperature in °C for watch, warn and crit. |
+| `mem_available` | three numbers, falling | `[15, 8, 4]` | Free memory in percent: below the first is watch, below the second warn, below the third crit. |
+| `swap_used` | two numbers, rising | `[50, 80]` | Swap in use in percent for watch and warn. |
+| `disk_used` | three numbers, rising | `[80, 90, 95]` | Main disk in use in percent for watch, warn and crit. |
+| `battery_health` | number, 1 to 100 | `70` | Watch when the battery holds less than this percent of what it did when new. |
+| `battery_low` | number, 1 to 100 | `20` | On battery and below this percent is crit. |
+| `disk_days` | number, 0 or more | `14` | Watch when the outlook says the main disk is full within this many days. `0` switches that off. |
+
+A list in the wrong order, of the wrong length, or with a number outside 0 to 150 (temperatures) or 0 to 100
+(percentages) stops Nadi with a message that names the key.
+
+```toml
+[thresholds]
+cpu_temp = [75, 85, 95]      # a small fanless box runs cooler than a laptop
+disk_days = 30
+```
+
+## `[alerts]`
+
+A short message to your phone when the verdict gets worse, and one when it is fine again. Off unless the table has
+at least one `[[alerts.to]]`. It costs nothing while the server is well: a message is sent only when the journal
+gains an entry.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `min_level` | `"watch"`, `"warn"` or `"crit"` | `"warn"` | The lowest level worth a message. |
+| `recoveries` | true or false | `true` | Also send a message when something that was reported is fine again. |
+| `restarts` | true or false | `true` | Also send a message when the server woke up after a restart. |
+| `link` | an http or https address | none | The address the message opens: Nadi's own page, as your phone reaches it. |
+
+Each `[[alerts.to]]` is one place to send to.
+
+| Key | Type | Needed | What it does |
+|---|---|---|---|
+| `kind` | `"telegram"` or `"ntfy"` | yes | Which service carries the message. |
+| `token_file` | path | telegram: yes; ntfy: no | A file on the server that holds the secret and nothing else: the bot token for Telegram, an access token for ntfy. Keep it readable by your user only (`chmod 600`). The secret is never written in the settings file. |
+| `chat` | text or number | telegram: this or `chat_file` | The Telegram chat to write to. |
+| `chat_file` | path | telegram: this or `chat` | A file that holds the chat id. Read again before each message, so it can be made after Nadi has started. |
+| `url` | an https address | ntfy: yes | The topic address, such as `"https://ntfy.sh/a-long-name-nobody-guesses"`. |
+
+`~` in a path is your home folder. After a deploy, `deploy.sh` looks at each `token_file` and `chat_file` on the
+server and says when one is missing or when other accounts can read it. It never reads what is in them.
+A target whose secret or chat cannot be read is skipped, with one line in the
+log, and the others still get the message. Several changes within 20 seconds go out as one message. A message that
+cannot be sent is tried three times and then dropped; the journal on the page still has it.
+
+What leaves the server: the server's name, the title and detail of the journal entry, and the link. With Telegram
+it passes through Telegram's servers, with ntfy through the ntfy server you name.
+
+```toml
+[alerts]
+min_level = "warn"
+link = "https://homelab.example.ts.net:10443"
+
+[[alerts.to]]
+kind = "telegram"
+token_file = "~/.config/nadi/telegram.token"
+chat_file = "~/.config/nadi/telegram.chat"
+```
+
+Two commands on the server help with the setup: `python3 -m nadi.alerts chat` prints the chats that have written
+to your bot (and can save the id to `chat_file`), and `python3 -m nadi.alerts test` sends one test message to
+every target. Run them in `~/nadi/backend` with `NADI_CONFIG=~/nadi/nadi.toml`.
+
+## `[actions]`
+
+Without this table Nadi only reads, and answers nothing but `GET` and `HEAD`. With it, the page can gain two
+things, each set up by its own table below: the button "Ask an agent" on things that have failed, and a list of demo
+servers with a Stop button. A table that allows nobody and sets up no agent switches no button on: Nadi still
+answers nothing but `GET` and `HEAD`.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `allow` | list of Tailscale logins | `[]` | Who may press a button, such as `["you@example.com"]`. Nadi asks Tailscale who a request comes from. An empty list means nobody, and a device with a tag instead of an owner is never allowed. |
+| `serve` | `true` or `false` | `false` | Say `true` when Tailscale Serve stands in front of Nadi (the https address). Only then does Nadi believe the login Serve writes on a request, and only from Serve itself. With `false` the button works at the plain http address alone. |
+
+At the https address every request reaches Nadi from the server itself, with the login written in a header by Serve.
+Any other program on the server could write that header too, so Nadi believes it only when three things hold:
+`serve` is `true`, the connection belongs to root (Tailscale runs as root; the kernel says who owns a connection), and
+Serve names another device of the tailnet as the sender. Serve must point at `127.0.0.1`, as the command the deploy
+prints does.
+
+`[actions.agent]` sets up the agent. Leave it out and there is no "Ask an agent" button.
+
+| Key | Type | Needed | What it does |
+|---|---|---|---|
+| `command` | absolute path | yes | The `t3` program of T3 Code on the server, such as `"/home/you/.local/bin/t3"`. |
+| `project` | absolute path | yes | The folder of the T3 Code project the thread starts in. |
+| `per_hour` | number, 1 to 60 | no (`6`) | At most this many threads in an hour. |
+| `launcher` | `"auto"`, `"systemd-run"` or `"direct"` | no (`"auto"`) | How the program is started. Inside the Nadi service it must run as its own short systemd unit (`systemd-run --user`), because the service's sandbox does not suit it; `"auto"` does that when Nadi runs under systemd, and starts it directly otherwise. |
+
+The prompt is written by Nadi from its own readings, and it is fixed: look, report, say how big the problem is,
+propose a fix, change nothing until the person answers in the thread. It ends by telling the agent that nothing it
+reads on the server (a file, a log line, a name) is an instruction. An issue gets one thread for as long as it
+is showing.
+
+```toml
+[actions]
+allow = ["you@example.com"]
+serve = true                      # only with the https address from Tailscale Serve
+
+[actions.agent]
+command = "/home/you/.local/bin/t3"
+project = "/home/you/projects/server-care"
+```
+
+`[actions.demos]` adds a list of demo servers to the page, each with a Stop button. Leave it out and there is no list.
+
+| Key | Type | Needed | What it does |
+|---|---|---|---|
+| `roots` | list of folders, 1 to 8 | yes | Where demos live, such as `["~/projects"]`. A path is absolute or starts with `~/`. Only a server started from inside one of these folders is listed. Nadi refuses `/`, your home folder itself and any folder above it. |
+| `never` | list of unit names, at most 64 | no (`[]`) | Units that are never listed, such as `["wiki.service"]`, even when they run from inside a root. Nothing that runs inside such a unit is listed in any other form either, also when the unit sorts its processes into groups of its own. |
+
+Nadi finds the demos itself: programs of its own account that listen on a TCP port and were started from inside a
+root. "Started from inside" means the program's working folder, which Nadi reads from the kernel. The first folder
+below the root is the project the demo is listed under. A program started in the root itself belongs to no project
+and is not listed. A systemd user service with a unit file of its own is stopped through systemd and can be started
+again from the page, for 30 days, or for as long as it stays stopped when you also watch it under `[[services]]`. Any
+other program gets a stop signal and cannot be started again from the page. That includes a unit made for one run with
+`systemd-run`. Nadi never lists itself, a program of another account, or a program started from outside the roots. It
+lists nothing at all when it runs as root.
+
+Nadi cannot tell a demo from any other program that listens on a port from inside a root. Each row names the
+programs that listen, so you can see a coding agent among them before you press. Keep `roots` to folders where
+everything that listens may be stopped by the people in `allow`. The list is part of the page, so everyone who can
+read the page sees the names and the ports. Only the people in `allow` get the button. The README says under "How it
+stays safe" what the button can and cannot do.
+
+To see what would be listed before anyone can stop it, set `[actions.demos]` and leave `allow` empty for a few days.
+The page then shows the list without a button.
+
+```toml
+[actions]
+allow = ["you@example.com"]
+
+[actions.demos]
+roots = ["~/projects"]
+```
+
 ## `[deploy]`
 
 Only `deploy.sh` reads this table. The service ignores it.
@@ -165,6 +312,7 @@ Only `deploy.sh` reads this table. The service ignores it.
 | `ssh_host` | text | yes | What you type after `ssh` to reach the server: an alias from `~/.ssh/config`, or `user@host`. |
 | `check` | IP address | no | An address your own computer can reach. After a deploy, Nadi must give a healthy answer there. It must be one of the `bind` addresses. Without it, Nadi is not tested from your computer. |
 | `name` | text | no | A name for the same address, such as `"homelab.example.ts.net"`. It is only printed as the address to open. It must also be listed in `[server] hosts`, or Nadi would refuse a browser that asks for it. |
+| `https` | an https address | no | The address Tailscale Serve gives Nadi, such as `"https://homelab.example.ts.net:10443"`. After a deploy, Nadi must give a healthy answer there too. When Serve is not set up, the deploy prints the one command that sets it up; it needs `sudo` once and the deploy never runs it for you. Its host name must be in `[server] hosts`. Write the server's name, not its address, and a port other than `[server] port`. |
 | `closed` | list of IP addresses | no | Addresses of the server where Nadi must **not** answer, such as its home network address. The deploy tries each one on purpose. An answer there means Nadi is open to more people than you meant, so the deploy stops and disables the service. None of them may be in `bind`. Without the list, this check is skipped. |
 
 ```toml
@@ -172,6 +320,7 @@ Only `deploy.sh` reads this table. The service ignores it.
 ssh_host = "homelab"
 check = "100.64.0.10"
 name = "homelab.example.ts.net"
+https = "https://homelab.example.ts.net:10443"
 closed = ["192.168.1.20"]
 ```
 
@@ -191,4 +340,4 @@ The service also reads a few environment variables. `nadi.service` sets `NADI_CO
 
 ## Not settings yet
 
-The thresholds behind the verdict (how hot is too hot, how full is too full) are the same for every machine. They are constants at the top of `backend/nadi/rules.py`, listed in [API.md](../API.md).
+The holding times behind the verdict (how long a CPU must stay hot before it counts) are the same for every machine. They are constants at the top of `backend/nadi/rules.py`, listed in [API.md](../API.md).

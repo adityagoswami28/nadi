@@ -1,22 +1,32 @@
 // Nadi: the live reading. One EventSource, the latest snapshot, a five-minute memory for
-// sparklines, and an honest idea of how fresh the data is.
+// sparklines, and an honest idea of how fresh the data is. The last full reading is also kept
+// on the device, so the page can open with it before the server has said a word.
 
 import { isNum } from "./format.js";
 
 export const state = {};                 // the latest snapshot, with ticks merged on top
 export const conn = {
   status: "connecting",                  // connecting | live | stale | lost
-  lastEventAt: 0,                        // browser clock (ms) of the last event
+  lastEventAt: 0,                        // browser clock (ms) of the last event, or of the kept reading
   hasData: false,
   attempts: 0,
+  kept: false,                           // the page shows the reading kept on this device; nothing live yet
+  offline: false,                        // the device itself says it has no network at all
+  settled: false,                        // the wait has lasted long enough to speak of it (PATIENCE_MS)
 };
 
 const STALE_MS = 8000;                   // no event for this long: "stale"
 const DEAD_MS = 24000;                   // no event for this long: drop the stream and dial again
 const HIDDEN_CLOSE_MS = 30000;           // tab hidden this long: hang up politely
 const LIVE_POINTS = 150;                 // 5 minutes at one reading every 2 s
+// How long the page waits in silence before it says that something is wrong. A phone that has just
+// been woken, or a tunnel that is still finding its way, often fails once and answers a second
+// later; words that appear and vanish again would only be noise.
+const PATIENCE_MS = 2500;
 
-const listeners = { snapshot: new Set(), tick: new Set(), conn: new Set(), beat: new Set() };
+// snapshot, tick, conn and beat as before; "wake" when the page comes back to life after it showed
+// a kept reading or spoke of a lost line.
+const listeners = { snapshot: new Set(), tick: new Set(), conn: new Set(), beat: new Set(), wake: new Set() };
 export function on(evt, fn) { listeners[evt].add(fn); return () => listeners[evt].delete(fn); }
 function emit(evt, ...args) {
   for (const fn of listeners[evt]) {
@@ -102,18 +112,90 @@ export async function fetchHistory(range, { fresh = false, signal } = {}) {
   return data;
 }
 
+// ---------------------------------------------------------------- the reading kept on the device
+
+// The latest full reading (some tens of kilobytes) lives in localStorage, so the next opening can
+// show it at once: with the server far away, or with no network at all. It needs no service worker,
+// so it works on the plain http address too.
+const KEEP_KEY = "nadi-last";
+const KEEP_EVERY_MS = 30000;             // written at most this often, and when the page is put away
+const KEEP_MAX_AGE_MS = 7 * 86400000;    // a reading older than a week says nothing about today
+let keptAt = 0;                          // browser clock of our last write
+let keptFor = 0;                         // the lastEventAt that write held
+
+/** Write the reading down. Skipped when nothing live has come since the last write. */
+export function keep(now = false) {
+  if (!conn.hasData || conn.kept || keptFor === conn.lastEventAt) return;
+  if (!now && Date.now() - keptAt < KEEP_EVERY_MS) return;
+  keptAt = Date.now();
+  try {
+    localStorage.setItem(KEEP_KEY, JSON.stringify({ v: 1, at: conn.lastEventAt, state }));
+    keptFor = conn.lastEventAt;
+  } catch { /* private mode or a full store: the page simply opens empty next time */ }
+}
+
+function readKept() {
+  try {
+    const raw = localStorage.getItem(KEEP_KEY);
+    if (!raw) return null;
+    const kept = JSON.parse(raw);
+    const good = kept && kept.v === 1 && isNum(kept.at) && kept.state && typeof kept.state === "object" &&
+      isNum(kept.state.ts) && Date.now() - kept.at <= KEEP_MAX_AGE_MS;
+    if (good) return kept;
+    localStorage.removeItem(KEEP_KEY);
+  } catch { /* unreadable: start empty */ }
+  return null;
+}
+
+/** Before the stream says anything: take up the kept reading, marked as kept. True when there is one. */
+function takeKept() {
+  const kept = readKept();
+  if (!kept) return false;
+  Object.assign(state, kept.state);
+  conn.hasData = true;
+  conn.kept = true;
+  conn.lastEventAt = Math.min(kept.at, Date.now());      // a clock that was set back must not give a negative age
+  keptFor = conn.lastEventAt;
+  return true;
+}
+
 // ---------------------------------------------------------------- the stream
 
 let es = null;
 let openedAt = 0;
+let answered = false;                    // the server answered this stream's request (it may still be silent)
+let spoke = false;                       // this stream has brought a reading
+let heardLive = false;                   // a live reading has come since the page was loaded
 let retryTimer = 0;
 let hiddenTimer = 0;
+let hiddenAt = 0;
+let patienceTimer = 0;
 let closedForHidden = false;
 
 function setStatus(status) {
   if (conn.status === status) return;
+  const wasLive = conn.status === "live";
   conn.status = status;
+  if (status === "live") { conn.settled = false; clearTimeout(patienceTimer); }
+  else if (wasLive) wait();
   emit("conn", conn);
+}
+
+/** A wait begins. The page shows it at once (it dims), but speaks of it only after PATIENCE_MS. */
+function wait() {
+  conn.settled = false;
+  clearTimeout(patienceTimer);
+  if (conn.offline) settle();            // no network at all: there is nothing to be patient about
+  else patienceTimer = setTimeout(() => { settle(); emit("conn", conn); }, PATIENCE_MS);
+}
+
+/** The wait has lasted. Say which kind it is: no answer at all, or an answer without a reading. */
+function settle() {
+  clearTimeout(patienceTimer);
+  if (conn.status === "live" || conn.settled) return;
+  conn.settled = true;
+  if (!answered) conn.status = "lost";
+  else if (conn.hasData) conn.status = "stale";
 }
 
 function onSnapshot(e) {
@@ -122,17 +204,22 @@ function onSnapshot(e) {
   if (!data || typeof data !== "object") return;
   for (const k of Object.keys(state)) if (!(k in data)) delete state[k];
   Object.assign(state, data);
-  arrived();
+  // Coming back to life: after a kept reading, after trouble the page spoke of, or after a long sleep.
+  const woke = conn.kept || (conn.hasData && (conn.settled || Date.now() - conn.lastEventAt > HIDDEN_CLOSE_MS));
   const first = !conn.hasData;
   conn.hasData = true;
+  conn.kept = false;
+  arrived();
   pushLive(state.ts);
   emit("snapshot", state, { first });
   emit("beat");
-  if (first) seedLive();
+  if (woke) emit("wake");
+  if (!heardLive) { heardLive = true; seedLive(); }
+  keep();
 }
 
 function onTick(e) {
-  if (!conn.hasData) return;                      // a tick is only a patch; wait for a full snapshot
+  if (!conn.hasData || conn.kept) return;         // a tick is only a patch; wait for a full snapshot
   let data;
   try { data = JSON.parse(e.data); } catch { return; }
   if (!data || typeof data !== "object") return;
@@ -141,11 +228,13 @@ function onTick(e) {
   pushLive(state.ts);
   emit("tick", state, {});
   emit("beat");
+  keep();
 }
 
 function arrived() {
   conn.lastEventAt = Date.now();
   conn.attempts = 0;
+  answered = spoke = true;
   setStatus("live");
 }
 
@@ -153,17 +242,20 @@ function open() {
   close();
   closedForHidden = false;
   openedAt = Date.now();
+  answered = spoke = false;
   try {
     es = new EventSource("/api/stream");
   } catch (err) {
     scheduleRetry();
     return;
   }
+  es.onopen = () => { answered = true; };
   es.addEventListener("snapshot", onSnapshot);
   es.addEventListener("tick", onTick);
   es.onerror = () => {
     // The browser retries some failures by itself, but not all (a 503 ends it). We always take over.
-    if (conn.hasData || conn.attempts > 0) setStatus("lost");
+    answered = false;
+    if ((conn.hasData && !conn.kept) || conn.attempts > 0) setStatus("lost");
     close();
     scheduleRetry();
   };
@@ -176,19 +268,30 @@ function close() {
 
 function scheduleRetry() {
   conn.attempts += 1;
-  if (!conn.hasData && conn.attempts > 1) setStatus("lost");
+  if ((!conn.hasData || conn.kept) && conn.attempts > 1) setStatus("lost");
   const wait = Math.min(15000, 1500 * Math.pow(1.6, Math.min(conn.attempts - 1, 6)));
   clearTimeout(retryTimer);
   retryTimer = setTimeout(() => { if (!document.hidden) open(); else closedForHidden = true; }, wait);
 }
 
 function watchdog() {
+  // Looked at, but still hung up as if it were hidden (no browser should do this; some have): dial.
+  if (!document.hidden && !es && closedForHidden) { redial(); return; }
   if (document.hidden || !es) return;
   const now = Date.now();
   const quiet = now - (conn.lastEventAt || openedAt);
-  if (conn.hasData && conn.status === "live" && quiet > STALE_MS) setStatus("stale");
+  if (conn.hasData && conn.status === "live" && quiet > STALE_MS) {
+    setStatus("stale");
+    settle();                                           // eight silent seconds were patience enough
+    emit("conn", conn);
+  }
+  // After trouble the server answers again, but brings no reading: it is there, with nothing to say.
+  if (conn.settled && conn.status === "lost" && conn.hasData && answered && now - openedAt > PATIENCE_MS) {
+    conn.status = "stale";
+    emit("conn", conn);
+  }
   if (quiet > DEAD_MS && now - openedAt > DEAD_MS) {   // the line went silent without an error: redial
-    setStatus("lost");
+    if (spoke || !answered) { answered = false; setStatus("lost"); }
     conn.attempts += 1;
     open();
   }
@@ -197,22 +300,49 @@ function watchdog() {
 function onVisibility() {
   clearTimeout(hiddenTimer);
   if (document.hidden) {
+    hiddenAt = Date.now();
+    keep(true);
     hiddenTimer = setTimeout(() => { closedForHidden = true; close(); }, HIDDEN_CLOSE_MS);
-  } else if (closedForHidden || !es) {
-    if (conn.hasData) setStatus("stale");
-    open();
+  } else if (closedForHidden || !es || Date.now() - hiddenAt > HIDDEN_CLOSE_MS) {
+    // A phone freezes a page in the background, so the timer above may never have run: go by the clock.
+    redial();
   }
 }
 
-export function start() {
+/** Back in front after a while: what is on the page is old until the server says otherwise. */
+function redial() {
+  if (conn.status === "live") setStatus("stale");
+  else if (!conn.settled) wait();
   open();
-  setInterval(watchdog, 1000);
-  document.addEventListener("visibilitychange", onVisibility);
-  window.addEventListener("pageshow", (e) => { if (e.persisted) open(); });
-  window.addEventListener("online", () => { if (!es || conn.status !== "live") open(); });
 }
 
-/** Seconds since the last reading arrived (for "last reading 2 min ago"). */
-export function quietSeconds() {
-  return conn.lastEventAt ? (Date.now() - conn.lastEventAt) / 1000 : null;
+function onNetwork() {
+  const offline = navigator.onLine === false;
+  if (offline === conn.offline) return;
+  conn.offline = offline;
+  if (offline) {
+    // "No network at all" is the one thing a browser knows for sure: hang up and say so at once.
+    answered = false;
+    close();
+    if (conn.status === "live") setStatus("lost"); else settle();
+    scheduleRetry();
+  }
+  emit("conn", conn);
+  if (!offline && (!es || conn.status !== "live")) open();
+}
+
+export function start() {
+  conn.offline = navigator.onLine === false;
+  const kept = takeKept();
+  // A page that is loaded out of sight (a reload in the background) dials when it is looked at.
+  if (document.hidden) closedForHidden = true;
+  else { open(); wait(); }
+  emit("conn", conn);
+  if (kept) emit("snapshot", state, { first: true, kept: true });
+  setInterval(watchdog, 1000);
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("pagehide", () => keep(true));
+  window.addEventListener("pageshow", (e) => { if (e.persisted) redial(); });
+  window.addEventListener("online", onNetwork);
+  window.addEventListener("offline", onNetwork);
 }

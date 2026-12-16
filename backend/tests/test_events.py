@@ -152,7 +152,7 @@ class TrackerTests(unittest.TestCase):
 def step(tracker, snap, state, now):
     """One pass the way the app does it: the rules, then the tracker with what they could not judge."""
     found = issues_for(snap, state, now)
-    return tracker.update(found, now, state.get("blind"))
+    return tracker.update(found, now, state.get("blind"), state.get("quiet"))
 
 
 class NotKnownIsNotSolvedTests(unittest.TestCase):
@@ -256,6 +256,22 @@ class NotKnownIsNotSolvedTests(unittest.TestCase):
         self.assertEqual(step(tracker, snap, state, NOW + 60), [])
         snap["services"][0].update(state="active", ok=True)
         self.assertEqual([e["title"] for e in step(tracker, snap, state, NOW + 90)], ["Media server is back"])
+
+    def test_a_service_stopped_on_purpose_is_over_without_being_back(self):
+        for clearing in ("failed", "deactivating"):                  # the second is one the rules also wait for
+            tracker, state = events.Tracker(), {}
+            snap = healthy()
+            snap["services"][0].update(state="failed", ok=False)
+            self.assertEqual(len(step(tracker, snap, state, NOW)), 1)
+            snap["services"][0].update(state=clearing, stopped_by="Asha")
+            tracker.dirty = False
+            self.assertEqual(step(tracker, snap, state, NOW + 30), [])
+            self.assertEqual((tracker.state(), tracker.dirty), ({"active": {}, "pending": {}, "gone": {}}, True))
+            self.assertEqual(state["since"], {})
+            snap["services"][0].update(state="active", ok=True, stopped_by=None)
+            self.assertEqual(step(tracker, snap, state, NOW + 60), [])       # it was not called down, so it is not "back"
+            snap["services"][0].update(state="failed", ok=False)             # a crash after that is news again
+            self.assertEqual([e["title"] for e in step(tracker, snap, state, NOW + 90)], ["Media server stopped"])
 
     def test_what_can_be_judged_still_clears(self):
         tracker, state = events.Tracker(), {}

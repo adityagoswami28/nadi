@@ -167,12 +167,17 @@ code, .mount { font-family: var(--font-mono); font-size: .86em; }
 }
 
 /* ------------------------------------------------------------------ top bar */
+/* The bar is all but solid: what scrolls under it must never be read through the name or the
+   "live" pill, also where the blur behind it is not drawn. The little that shows is only a hint
+   that the page goes on underneath. */
 .topbar {
   position: sticky; top: 0; z-index: 30;
   padding-top: var(--safe-t);
-  background: color-mix(in srgb, var(--bg) 84%, transparent);
+  background-color: color-mix(in srgb, var(--bg) 98%, transparent);
   -webkit-backdrop-filter: blur(14px) saturate(1.2); backdrop-filter: blur(14px) saturate(1.2);
 }
+/* by day it is the same paper as the page */
+html[data-theme="light"] .topbar { background-image: url("../icons/grain.png"); background-size: 128px 128px; }
 .topbar-in {
   display: flex; align-items: center; justify-content: space-between;
   height: 56px; max-width: 1320px; margin: 0 auto;
@@ -411,7 +416,7 @@ a.issue:active { transform: scale(.985); }
 .issue-icon { font-size: 20px; margin-top: 1px; }
 .issue-text { display: grid; gap: 1px; min-width: 0; }
 .issue-title { font-weight: 650; font-size: 15px; line-height: 1.3; }
-.issue-detail { font-size: 14px; line-height: 1.35; color: var(--ink); }
+.issue-detail { font-size: 14px; line-height: 1.35; color: var(--ink); text-wrap: pretty; }
 .issue-since { font-size: 12.5px; color: var(--ink-2); margin-top: 2px; }
 
 /* ------------------------------------------------------------------ vitals */

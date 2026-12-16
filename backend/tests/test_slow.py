@@ -12,6 +12,8 @@ Result=success
 ExecMainExitTimestamp=
 ExecMainStatus=0
 MemoryCurrent=43331584
+Restart=always
+NRestarts=0
 
 Id=ufw.service
 LoadState=loaded
@@ -22,6 +24,8 @@ Result=success
 ExecMainExitTimestamp=@1796800006
 ExecMainStatus=0
 MemoryCurrent=[not set]
+Restart=no
+NRestarts=0
 
 Id=broken.service
 LoadState=loaded
@@ -32,6 +36,8 @@ StateChangeTimestamp=@1797100000
 Result=exit-code
 ExecMainStatus=1
 MemoryCurrent=[not set]
+Restart=on-failure
+NRestarts=5
 
 Id=gone.service
 LoadState=not-found
@@ -40,6 +46,8 @@ SubState=dead
 ActiveEnterTimestamp=
 Result=success
 MemoryCurrent=[not set]
+Restart=no
+NRestarts=0
 """
 
 SPEC = {"key": "docker", "unit": "docker.service", "scope": "system", "label": "Docker", "what": "Runs things"}
@@ -63,7 +71,8 @@ class SystemdTests(unittest.TestCase):
         units = slow.parse_show(SHOW)
         ok = slow.service_from_props(SPEC, units["docker.service"])
         self.assertEqual(ok, {"key": "docker", "label": "Docker", "what": "Runs things", "scope": "system",
-                              "state": "active", "ok": True, "since": 1797218812.0, "mem": 43331584})
+                              "state": "active", "ok": True, "since": 1797218812.0, "mem": 43331584,
+                              "auto_restart": True, "restarts": 0, "stopped_by": None})
         ufw = slow.service_from_props(SPEC, units["ufw.service"])
         self.assertTrue(ufw["ok"])
         self.assertIsNone(ufw["mem"])                       # "[not set]"
@@ -73,6 +82,58 @@ class SystemdTests(unittest.TestCase):
         self.assertEqual((gone["state"], gone["ok"]), ("missing", False))
         unknown = slow.service_from_props(SPEC, None)
         self.assertEqual((unknown["state"], unknown["ok"]), (None, None))
+
+    def test_whether_systemd_starts_it_again(self):
+        units = slow.parse_show(SHOW)
+        found = {name: slow.service_from_props(SPEC, props) for name, props in units.items()}
+        self.assertEqual((found["docker.service"]["auto_restart"], found["docker.service"]["restarts"]), (True, 0))
+        self.assertEqual((found["ufw.service"]["auto_restart"], found["ufw.service"]["restarts"]), (False, 0))
+        # It crashed, systemd started it again five times, and then gave up.
+        self.assertEqual((found["broken.service"]["auto_restart"], found["broken.service"]["restarts"]), (True, 5))
+        # A unit that is not there has nothing to start again, whatever systemd prints for it.
+        self.assertEqual((found["gone.service"]["auto_restart"], found["gone.service"]["restarts"]), (None, None))
+        unknown = slow.service_from_props(SPEC, None)           # systemctl did not answer
+        self.assertEqual((unknown["auto_restart"], unknown["restarts"]), (None, None))
+
+    def test_every_restart_setting(self):
+        for setting, expected in (("always", True), ("on-failure", True), ("no", False),
+                                  # These bring it back after some endings and not after others: not a yes or a no.
+                                  ("on-success", None), ("on-abnormal", None), ("on-abort", None),
+                                  ("on-watchdog", None), ("", None), ("something-new", None)):
+            self.assertIs(slow.auto_restart({"LoadState": "loaded", "Restart": setting}), expected, setting)
+        self.assertIsNone(slow.auto_restart({"LoadState": "loaded"}))            # an old systemd without the property
+        self.assertIsNone(slow.auto_restart({}))
+        self.assertIsNone(slow.auto_restart(None))
+
+    def test_the_restart_count_is_a_plain_number_or_nothing(self):
+        for text, expected in (("0", 0), ("5", 5), ("1203", 1203), ("", None), ("[not set]", None), ("-1", None),
+                               ("5.5", None), ("1e3", None), ("٣", None), ("9" * 30, None)):
+            self.assertEqual(slow.restart_count({"LoadState": "loaded", "NRestarts": text}), expected, text)
+        self.assertIsNone(slow.restart_count({"LoadState": "loaded"}))
+        self.assertIsNone(slow.restart_count({"LoadState": "not-found", "NRestarts": "3"}))
+        self.assertIsNone(slow.restart_count(None))
+
+    def test_the_restart_settings_ride_along_in_the_one_call(self):
+        calls = []
+
+        def fake_run(argv, timeout):
+            calls.append(argv)
+            return (0, SHOW, "")
+
+        self.addCleanup(setattr, slow, "run", slow.run)
+        slow.run = fake_run
+        units = slow.systemctl_show(["docker.service", "broken.service"], user=True)
+        self.assertEqual(len(calls), 1)                         # no second program run for the new readings
+        argv = calls[0]
+        self.assertEqual(argv[:2], ["systemctl", "--user"])
+        self.assertEqual(argv[-2:], ["docker.service", "broken.service"])
+        props = argv[argv.index("-p") + 1].split(",")
+        self.assertIn("Restart", props)
+        self.assertIn("NRestarts", props)
+        self.assertEqual(len(props), len(set(props)))
+        self.assertEqual(units["broken.service"]["Restart"], "on-failure")
+        self.assertEqual(slow.systemctl_show([], user=False), {})
+        self.assertEqual(len(calls), 1)                         # nothing to ask: nothing is run
 
     def test_failed_list(self):
         text = "foo.service loaded failed failed Foo thing\n● bar.timer loaded failed failed Bar\n\n"

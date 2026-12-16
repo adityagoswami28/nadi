@@ -63,3 +63,16 @@ def write(root, path, text):
     os.makedirs(os.path.dirname(full), exist_ok=True)
     with open(full, "w") as fh:
         fh.write(text)
+
+
+def trust_serve(test, owner=0, sender="100.64.0.21"):
+    """Make a request from this machine look like one Tailscale Serve passed on: the connection
+    belongs to root, and Serve named a tailnet phone as the sender. The real checks read
+    /proc/net/tcp and X-Forwarded-For; test_who.py tests those themselves."""
+    import ipaddress
+    from nadi import who
+    for name, stand_in in (("socket_owner", lambda *args, **kwargs: owner),
+                           ("_sent_from", lambda headers: ipaddress.ip_address(sender) if sender else None),
+                           ("is_local", lambda address: str(address) in ("127.0.0.1", "100.64.0.10"))):
+        test.addCleanup(setattr, who, name, getattr(who, name))
+        setattr(who, name, stand_in)

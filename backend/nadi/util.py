@@ -5,6 +5,10 @@ import sys
 import threading
 import time
 
+class ConfigError(Exception):
+    """A setting that must stop Nadi from starting (with a clear message)."""
+
+
 _log_lock = threading.Lock()
 _logged_once = set()
 

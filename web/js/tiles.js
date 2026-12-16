@@ -6,6 +6,7 @@ import { isNum, num, pct, rateParts, BLANK, niceCeil } from "./format.js";
 import { icon, levelIcon } from "./icons.js";
 import { createMeter, createSparkline } from "./charts.js";
 import { readVitals, VITAL_NAME } from "./vitals.js";
+import { diskOutlook } from "./outlook.js";
 import { live } from "./store.js";
 
 const tiles = {};
@@ -85,6 +86,9 @@ function setFlag(t, level) {
 
 export function renderTiles(st) {
   const v = readVitals(st);
+  // when the outlook says the disk is full soon, that is the line worth the tile's few words
+  const soon = diskOutlook(st);
+  if (soon?.near && soon.short) v.storage.sub = soon.short;
 
   for (const name of ["cpu", "memory", "storage", "battery", "temperature"]) {
     const t = tiles[name];

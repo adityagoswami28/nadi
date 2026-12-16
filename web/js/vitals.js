@@ -1,8 +1,9 @@
 // Nadi: what each of the six vitals says right now, in one place, so the lotus, the tiles and the
-// detail views always agree. Thresholds mirror the table in API.md.
+// detail views always agree. The marks come from the server (snapshot.thresholds), so the page's
+// colours and the verdict are judged by the same numbers; the table in API.md is the fallback.
 
 import { isNum, pct, num, bytesOf, duration, rate, ghz, temp } from "./format.js";
-import { mainDisk } from "./store.js";
+import { state, mainDisk } from "./store.js";
 
 export const VITALS = ["cpu", "memory", "storage", "battery", "temperature", "network"];
 export const VITAL_NAME = { cpu: "CPU", memory: "Memory", storage: "Storage", battery: "Battery", temperature: "Temperature", network: "Network" };
@@ -32,34 +33,71 @@ export function sectionOfIssue(key) {
   return null;
 }
 
-export function memLevel(m) {
+// ---------------------------------------------------------------- the marks
+
+/** The verdict's rules when the server does not send them (an older backend). Same as API.md. */
+export const DEFAULT_MARKS = Object.freeze({
+  cpu_temp: [80, 90, 97], ssd_temp: [70, 78, 83], mem_available: [15, 8, 4], swap_used: [50, 80],
+  disk_used: [80, 90, 95], battery_health: 70, battery_low: 20, disk_days: 14,
+});
+
+let marksOf = null, marksNow = DEFAULT_MARKS;
+
+/**
+ * The marks in use on this server: snapshot.thresholds, key by key, with the default for any key
+ * that is missing or not the shape it should be. Worked out once per snapshot, not per reading.
+ */
+export function marks(s = state) {
+  const th = s?.thresholds;
+  if (!th || typeof th !== "object") return DEFAULT_MARKS;
+  if (th === marksOf) return marksNow;
+  const out = {};
+  for (const [key, def] of Object.entries(DEFAULT_MARKS)) {
+    const v = th[key];
+    if (Array.isArray(def)) out[key] = Array.isArray(v) && v.length >= def.length && v.slice(0, def.length).every(isNum) ? v.slice(0, def.length) : def;
+    else out[key] = isNum(v) ? v : def;
+  }
+  marksOf = th;
+  marksNow = out;
+  return out;
+}
+
+/** Rising marks (heat, fullness): the highest one reached. Two marks give watch and warn only. */
+const reached = (v, [watch, warn, crit]) => (isNum(crit) && v >= crit ? "crit" : v >= warn ? "warn" : v >= watch ? "watch" : "ok");
+
+export function swapLevel(p, th = marks()) {
+  return isNum(p) ? reached(p, th.swap_used) : "ok";
+}
+
+export function memLevel(m, th = marks()) {
   if (!m) return "ok";
   let availPct = null;
   if (isNum(m.available) && isNum(m.total) && m.total > 0) availPct = (m.available / m.total) * 100;
   else if (isNum(m.pct)) availPct = 100 - m.pct;
   let lvl = "ok";
-  if (isNum(availPct)) lvl = availPct < 4 ? "crit" : availPct < 8 ? "warn" : availPct < 15 ? "watch" : "ok";
-  if (isNum(m.swap_pct)) lvl = worse(lvl, m.swap_pct >= 80 ? "warn" : m.swap_pct >= 50 ? "watch" : "ok");
-  return lvl;
+  const [watch, warn, crit] = th.mem_available;       // falling marks: less available is worse
+  if (isNum(availPct)) lvl = availPct < crit ? "crit" : availPct < warn ? "warn" : availPct < watch ? "watch" : "ok";
+  return worse(lvl, swapLevel(m.swap_pct, th));
 }
 
-export function diskLevel(p) {
-  if (!isNum(p)) return "ok";
-  return p >= 95 ? "crit" : p >= 90 ? "warn" : p >= 80 ? "watch" : "ok";
+export function diskLevel(p, th = marks()) {
+  return isNum(p) ? reached(p, th.disk_used) : "ok";
 }
 
-export function batteryLevel(b) {
+/** A battery's health against new: a watch below the mark, and only ever a watch. */
+export function healthLevel(p, th = marks()) {
+  return isNum(p) && p < th.battery_health ? "watch" : "ok";
+}
+
+export function batteryLevel(b, th = marks()) {
   if (!b || b.present === false) return "ok";
   let lvl = "ok";
-  if (b.on_ac === false || b.status === "Discharging") lvl = isNum(b.pct) && b.pct < 20 ? "crit" : "warn";
-  if (isNum(b.health_pct) && b.health_pct < 70) lvl = worse(lvl, "watch");
-  return lvl;
+  if (b.on_ac === false || b.status === "Discharging") lvl = isNum(b.pct) && b.pct < th.battery_low ? "crit" : "warn";
+  return worse(lvl, healthLevel(b.health_pct, th));
 }
 
-export function tempLevel(c, kind = "cpu") {
-  if (!isNum(c)) return "ok";
-  if (kind === "ssd") return c >= 83 ? "crit" : c >= 78 ? "warn" : c >= 70 ? "watch" : "ok";
-  return c >= 97 ? "crit" : c >= 90 ? "warn" : c >= 80 ? "watch" : "ok";
+export function tempLevel(c, kind = "cpu", th = marks()) {
+  return isNum(c) ? reached(c, kind === "ssd" ? th.ssd_temp : th.cpu_temp) : "ok";
 }
 
 export function cpuLevel(cpu) {

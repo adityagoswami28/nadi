@@ -1,6 +1,6 @@
-"""Nadi ("pulse"): a read-only health page for a home Linux server.
+"""Nadi ("pulse"): a health page for a home Linux server. It only reads, unless one of its two optional buttons is set up.
 
 Standard library only. Run with `python3 -m nadi` from the backend folder.
 """
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"

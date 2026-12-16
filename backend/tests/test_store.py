@@ -211,7 +211,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(again.get("boot_id"), "abc")
         self.assertIsNone(again.get("missing"))
         self.assertEqual(again.recent_events(), [{"ts": 100.0, "level": "info", "kind": "boot",
-                                                  "title": "Woke up", "detail": "The server started."}])
+                                                  "title": "Woke up", "detail": "The server started.", "link": None}])
         self.assertEqual(len(again.minute_rows(BASE, BASE + 60)), 1)
         mode = again.db.execute("PRAGMA journal_mode").fetchone()[0]
         self.assertEqual(mode, "wal")
@@ -240,6 +240,98 @@ class StoreTests(unittest.TestCase):
         rows = store.minute_rows(0, BASE + 60)
         self.assertEqual([r[0] for r in rows], [BASE - 89 * 86400])
 
+    def test_prune_drops_outages_older_than_the_history(self):
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        store.add_outages([(BASE - 95 * 86400, BASE - 91 * 86400, "off"),        # over before the history begins
+                           (BASE - 92 * 86400, BASE - 89 * 86400, "off"),        # ends inside it: kept
+                           (BASE - 3600, BASE - 3000, "blind")])
+        store.prune(BASE)
+        self.assertEqual(store.outages(0, BASE), [(BASE - 92 * 86400, BASE - 89 * 86400, "off"),
+                                                  (BASE - 3600, BASE - 3000, "blind")])
+
+
+class OutlookRowsTests(unittest.TestCase):
+    """The rows the outlook and the uptime record read and write (forecast.py, uptime.py)."""
+
+    def setUp(self):
+        self.store = Store(":memory:")
+        self.addCleanup(self.store.close)
+
+    def test_outages_are_known_by_their_start(self):
+        store = self.store
+        self.assertEqual(store.outages(0, BASE), [])
+        self.assertIsNone(store.first_minute())               # no minute row yet
+        store.add_outages([(BASE - 900, BASE - 600, "blind"), (BASE - 5000, BASE - 4000, "off")])
+        store.add_outages([(BASE - 900, BASE - 500, "off")])                    # the same one, noted again
+        self.assertEqual(store.outages(0, BASE), [(BASE - 5000, BASE - 4000, "off"), (BASE - 900, BASE - 500, "off")])
+        self.assertEqual(store.outages(0, BASE, newest=1), [(BASE - 900, BASE - 500, "off")])
+        self.assertEqual(store.outages(BASE - 4000, BASE), [(BASE - 900, BASE - 500, "off")])   # over by then
+        self.assertEqual(store.outages(0, BASE - 5000), [])                                     # not begun yet
+
+    def test_outages_and_their_mark_are_saved_together(self):
+        store = self.store
+        store.add_outages([(1.0, 500.0, "off")], state=("searched", {"done": True}))
+        self.assertEqual(store.get("searched"), {"done": True})
+        with self.assertRaises(Exception):
+            store.add_outages([(2.0, 600.0, "off"), (3.0, None, "off")], state=("searched", "twice"))
+        self.assertEqual(store.outages(0, BASE), [(1.0, 500.0, "off")])         # nothing of the failed step stays
+        self.assertEqual(store.get("searched"), {"done": True})
+
+    def test_the_battery_keeps_one_row_a_day(self):
+        store = self.store
+        day = BASE // 86400 * 86400
+        store.note_battery(day, 93.0, 70)
+        store.note_battery(day, 94.0, None)                   # a second reading the same day: the mean
+        store.note_battery(day, 95.0, 71)
+        store.note_battery(day - 86400, 96.5, 69)
+        self.assertEqual(store.battery_days(day - 86400, day), [(day - 86400, 96.5, 69, 1), (day, 94.0, 71, 3)])
+        self.assertEqual(store.battery_days(day, day + 86400), [(day, 94.0, 71, 3)])
+
+    def test_holes_between_minute_rows_are_found_in_sql(self):
+        store = self.store
+        for ts in (BASE, BASE + 60, BASE + 240, BASE + 300, BASE + 3600, BASE + 3780, BASE + 9000):
+            store.write_minute(ts, 30, sample(cpu=1.0), [1.0, None])
+        self.assertEqual(store.first_minute(), BASE)
+        self.assertEqual(store.minute_gaps(240, BASE + 9000),
+                         [(BASE + 300, BASE + 3600), (BASE + 3780, BASE + 9000)])
+        self.assertEqual(store.minute_gaps(180, BASE + 8000),                    # rows after `until` are not looked at
+                         [(BASE + 60, BASE + 240), (BASE + 300, BASE + 3600), (BASE + 3600, BASE + 3780)])
+
+    def test_the_disk_is_averaged_by_day_in_sql(self):
+        store = self.store
+        now = BASE + 30
+        for ts, pct in ((BASE, 12.0), (BASE - 60, 14.0),                         # the last 24 hours
+                        (BASE - 86400, 10.0), (BASE - 86400 - 120, None),        # the 24 hours before: one reading
+                        (BASE - 5 * 86400, 8.0), (BASE - 40 * 86400, 1.0)):      # five days back, and too old
+            store.write_minute(ts, 30, sample(disk_pct=pct), [None, None])
+        self.assertEqual(store.disk_days(now, 30), [
+            (1, BASE - 5 * 86400, BASE - 5 * 86400, BASE - 5 * 86400, 8.0),
+            (1, BASE - 86400, BASE - 86400, BASE - 86400, 10.0),
+            (2, BASE - 60, BASE, BASE - 30, 13.0)])
+        self.assertEqual(store.event_times("boot"), [])
+        store.add_event(200.0, "info", "boot", "Woke up", "x")
+        store.add_event(100.0, "info", "boot", "Woke up", "x")
+        store.add_event(150.0, "info", "nadi", "Nadi is watching", "x")
+        self.assertEqual(store.event_times("boot"), [100.0, 200.0])
+
+    def test_a_history_file_from_1_0_gains_the_new_tables(self):
+        tmp = tempfile.mkdtemp(prefix="nadi-test-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = os.path.join(tmp, "nadi.db")
+        old = Store(path)
+        old.write_minute(BASE, 30, sample(cpu=5.0), [9.0, None])
+        with old.lock:
+            old.db.execute("DROP TABLE outages")              # what a file written by 1.0 looks like
+            old.db.execute("DROP TABLE battery_day")
+        old.close()
+        again = Store(path)
+        self.addCleanup(again.close)
+        again.add_outages([(BASE - 900, BASE - 600, "blind")])
+        again.note_battery(BASE // 86400 * 86400, 93.0, 70)
+        self.assertEqual(len(again.outages(0, BASE)), 1)
+        self.assertEqual(len(again.minute_rows(BASE, BASE + 60)), 1)
+
 
 class BrokenStore(Store):
     """A store on a full disk or a damaged file: every write and every read of saved rows fails."""
@@ -253,7 +345,9 @@ class BrokenStore(Store):
 
     def break_it(self):
         self.broken = True
-        for name in ("set", "add_event", "write_minute", "prune", "minute_rows", "fill", "recent_events", "get"):
+        for name in ("set", "add_event", "write_minute", "prune", "minute_rows", "fill", "recent_events", "get",
+                     "first_minute", "disk_days", "note_battery", "battery_days", "minute_gaps", "event_times",
+                     "add_outages", "outages"):
             setattr(self, name, self._fail)
 
 

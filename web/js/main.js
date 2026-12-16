@@ -1,16 +1,20 @@
 // Nadi: the conductor. Starts the stream, and on each reading tells every part of the page to
 // update itself. Fast parts (lotus, tiles, open detail) update on every tick; lists on snapshots.
 
-import { $, $$, h, clear, setText, changed, reducedMotion } from "./dom.js";
-import { isNum, duration, greeting, prettyHost, ago, when } from "./format.js";
-import { hydrateIcons, levelIcon, LEVEL_WORD } from "./icons.js";
-import { state, conn, on, start, quietSeconds } from "./store.js";
-import { initLotus, renderLotus, holdBreath } from "./lotus.js";
+import { $, $$, h, setText, changed, differs, reducedMotion } from "./dom.js";
+import { isNum, duration, greeting, prettyHost, when } from "./format.js";
+import { hydrateIcons, icon, levelIcon, LEVEL_WORD } from "./icons.js";
+import { state, conn, on, start } from "./store.js";
+import { initLotus, renderLotus, holdBreath, deepBreath } from "./lotus.js";
 import { initTiles, renderTiles, renderSparks } from "./tiles.js";
 import { initSections, renderSections } from "./sections.js";
 import { initDetail, renderDetail } from "./detail.js";
 import { initTheme } from "./theme.js";
-import { vitalOfIssue, sectionOfIssue } from "./vitals.js";
+import { initNotes, renderNotes, bindNote, issueModel, followNote } from "./note.js";
+import { initActions } from "./actions.js";
+import { initOutlook, renderOutlook } from "./outlook.js";
+import { initDemos, renderDemos } from "./demos.js";
+import { initOffline, lineWord, lineWords, noPulseWords, paintBanner, lift } from "./offline.js";
 
 const root = document.documentElement;
 const LEVELS = ["ok", "watch", "warn", "crit"];
@@ -38,7 +42,15 @@ function renderVerdict(st) {
   if (root.dataset.level !== level) root.dataset.level = level;
 
   const box = $("#verdict");
-  if (changed(box, [level, v.headline, v.summary])) {
+  const words = [level, v.headline, v.summary];
+  const issues = (Array.isArray(v.issues) ? v.issues : []).filter(Boolean);
+  const keys = issues.map((it, i) => (typeof it.key === "string" && it.key ? it.key : "issue-" + i));
+  // New words or another list of issues change the height of what is said here, and everything
+  // under it would jump. Where things stand is noted first, so they can glide to their new place.
+  const glide = (differs(box, words) || differs($("#issues"), keys)) && issuesSeen && !reducedMotion() && !document.hidden
+    ? standing() : null;
+
+  if (changed(box, words)) {
     $("#verdict-icon").replaceChildren(levelIcon(level));
     setText($("#verdict-headline"), sentence(v.headline || { ok: "At peace", watch: "A little restless", warn: "Needs a look", crit: "In distress" }[level]));
     setText($("#verdict-summary"), v.summary || "");
@@ -46,41 +58,140 @@ function renderVerdict(st) {
 
   paintVerdictWord();
 
-  const list = $("#issues");
-  const issues = (Array.isArray(v.issues) ? v.issues : []).filter(Boolean);
-  if (changed(list, [issues, Math.floor(Date.now() / 60000)])) {
-    clear(list);
-    for (const it of issues) {
-      const lvl = LEVELS.includes(it.level) ? it.level : "watch";
-      const vital = vitalOfIssue(it.key);
-      const sec = vital ? null : sectionOfIssue(it.key);
-      const inner = [
-        h("span", { class: "issue-icon" }, levelIcon(lvl)),
-        h("span", { class: "issue-text" },
-          h("b", { class: "issue-title", text: it.title || "Something needs a look" }),
-          it.detail ? h("span", { class: "issue-detail", text: it.detail }) : null,
-          isNum(it.since) ? h("span", { class: "issue-since", text: "Since " + when(it.since) }) : null),
-      ];
-      let node;
-      if (vital) node = h("a", { class: "issue", href: "#/" + vital, dataset: { level: lvl } }, ...inner);
-      else if (sec) {
-        node = h("a", { class: "issue", href: "#" + sec, dataset: { level: lvl } }, ...inner);
-        node.addEventListener("click", (e) => {
-          e.preventDefault();
-          document.getElementById(sec)?.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
-        });
-      } else node = h("div", { class: "issue", dataset: { level: lvl } }, ...inner);
-      list.append(h("li", null, node));
-    }
-  }
-  list.hidden = !issues.length;
+  const leaving = renderIssues(issues, keys, !!glide);
+  if (glide) settle(glide, leaving);
+  if (conn.hasData) issuesSeen = true;
 }
 
-/** While we cannot hear the server, the verdict is only what we last heard. Say so. */
+// The issues under the verdict. One row for each, kept by the issue's key: a reading only changes
+// the words of a row that is already there, so nothing is rebuilt when the minute turns. A new
+// issue slides in, a mended one fades where it stood, and then the rows and the page under them
+// glide to their new place. Only transforms move: the layout itself changes once, at the start.
+const issueRows = new Map();          // issue key -> the parts of its row
+let issuesSeen = false;               // the first list simply appears, with the rest of the page
+
+function buildIssue(key) {
+  const r = {
+    level: null,
+    icon: h("span", { class: "issue-icon", "data-note-aim": true }),
+    word: h("span", { class: "sr-only" }),
+    title: h("b", { class: "issue-title" }),
+    detail: h("span", { class: "issue-detail" }),
+    since: h("span", { class: "issue-since" }),
+    asked: h("span", { class: "issue-asked", hidden: true }, icon("agent"), h("span", { text: "An agent was asked" })),
+  };
+  r.btn = h("button", { type: "button", class: "issue", dataset: { noteKey: "verdict:" + key } },
+    r.icon, h("span", { class: "issue-text" }, r.word, r.title, r.detail, r.since, r.asked),
+    h("span", { class: "more-sign", "aria-hidden": "true" }, icon("chevron")));
+  r.li = h("li", { class: "issue-li" }, r.btn);
+  r.unbind = bindNote(r.btn, () => issueModel(key));
+  return r;
+}
+
+function fillIssue(r, it) {
+  const lvl = LEVELS.includes(it.level) ? it.level : "watch";
+  if (r.level !== lvl) {
+    r.level = lvl;
+    r.btn.dataset.level = lvl;
+    r.icon.replaceChildren(levelIcon(lvl));
+    setText(r.word, LEVEL_WORD[lvl] + ": ");
+  }
+  setText(r.title, it.title || "Something needs a look");
+  setText(r.detail, it.detail || "");
+  r.detail.hidden = !it.detail;
+  setText(r.since, isNum(it.since) ? "Since " + when(it.since) : "");
+  r.since.hidden = !isNum(it.since);
+  r.asked.hidden = !it.thread;
+}
+
+/** Bring the list in line with the issues. Returns the rows that are leaving (still on the page, fading). */
+function renderIssues(issues, keys, move) {
+  const list = $("#issues");
+  let gone = [];
+  if (changed(list, keys)) {
+    gone = Array.from(issueRows).filter(([k]) => !keys.includes(k)).map(([k, r]) => { issueRows.delete(k); r.unbind(); return r; });
+    // Each one leaves from where it stands, out of the flow, so the layout can close over it at once.
+    // Where they stand is read for all of them first: taking one out of the flow moves the rest.
+    const tops = move ? gone.map((r) => r.li.getBoundingClientRect().top) : [];
+    for (const r of gone) {
+      if (move) { r.li.classList.add("is-leaving"); r.btn.tabIndex = -1; }
+      else r.li.remove();
+    }
+    let prev = null;
+    issues.forEach((it, i) => {
+      const k = keys[i];
+      let r = issueRows.get(k);
+      if (!r) {
+        r = buildIssue(k);
+        issueRows.set(k, r);
+        if (move) {
+          // a new row waits for the ones that are leaving, so the two never show through each other
+          r.li.classList.add("is-entering");
+          r.li.classList.toggle("is-after", gone.length > 0);
+          setTimeout(() => r.li.classList.remove("is-entering", "is-after"), cssMs("--t-base", 220) + cssMs("--t-quick", 120) + 60);
+        }
+      }
+      // only a row that is out of place is moved: moving an element drops its focus
+      let at = prev ? prev.nextSibling : list.firstChild;
+      while (at && at !== r.li && at.classList.contains("is-leaving")) at = at.nextSibling;
+      if (at !== r.li) list.insertBefore(r.li, at);
+      prev = r.li;
+    });
+    // an empty list takes no room from the first moment, though its last rows are still fading in it
+    list.classList.toggle("is-empty", !issues.length);
+    if (move && gone.length) {
+      const from = list.getBoundingClientRect().top;
+      gone.forEach((r, i) => { r.li.style.top = (tops[i] - from).toFixed(1) + "px"; });
+      setTimeout(() => {
+        for (const r of gone) r.li.remove();
+        list.hidden = !issueRows.size;
+      }, cssMs("--t-quick", 120) + 40);
+    }
+  }
+  issues.forEach((it, i) => fillIssue(issueRows.get(keys[i]), it));
+  if (issues.length) list.hidden = false;
+  else if (!list.querySelector(".is-leaving")) list.hidden = true;
+  return gone.length > 0 && move;
+}
+
+/** What may be pushed about when the verdict's words or its issues change: the rows, and the page under them. */
+function standing() {
+  const els = [$("#verdict-summary"), ...Array.from(issueRows.values(), (r) => r.li), $("#hero-extra"), $(".content")];
+  return els.filter(Boolean).map((el) => [el, el.getBoundingClientRect().top]);
+}
+
+/**
+ * The layout has changed in one step. Play that step back as a glide: each thing starts where it
+ * stood and moves to where it now belongs. When rows are leaving, the rest waits until they have
+ * faded, so nothing slides over them.
+ */
+function settle(stood, leaving) {
+  const hold = leaving ? cssMs("--t-quick", 120) : 0;
+  const duration = cssMs("--t-base", 220), easing = cssVar("--ease-out") || "ease-out";
+  let moved = false;
+  for (const [el, top] of stood) {
+    if (!el.isConnected || !el.animate || el.classList.contains("is-leaving")) continue;
+    const dy = top - el.getBoundingClientRect().top;
+    if (Math.abs(dy) < 1) continue;
+    moved = true;
+    el.animate([{ transform: `translateY(${dy.toFixed(1)}px)` }, { transform: "none" }], { duration, delay: hold, easing, fill: "backwards" });
+  }
+  if (moved) followNote(hold + duration);      // a note that is open on something that glides goes with it
+}
+
+/** A timing or a curve from motion.css, so movement made here matches the rest of the page. */
+function cssVar(name) { return getComputedStyle(root).getPropertyValue(name).trim(); }
+function cssMs(name, fallback) {
+  const v = parseFloat(cssVar(name));
+  return Number.isFinite(v) ? v : fallback;
+}
+
+/** While we cannot hear the server, the verdict is only what we last heard. Say so, once the wait has lasted. */
 function paintVerdictWord() {
   if (!conn.hasData) return;
   const level = LEVELS.includes(root.dataset.level) ? root.dataset.level : "ok";
-  setText($("#verdict-word"), (conn.status === "lost" ? "Last heard: " : "") + LEVEL_WORD[level]);
+  const old = conn.settled && (conn.status === "lost" || conn.kept);
+  setText($("#verdict-word"), (old ? "Last heard: " : "") + LEVEL_WORD[level]);
 }
 
 function renderAwake(st) {
@@ -95,34 +206,37 @@ function renderAwake(st) {
 
 // ---------------------------------------------------------------- connection
 
-const liveEl = $("#live"), liveWord = $("#live-word"), banner = $("#conn-banner"), bannerText = $("#conn-banner-text");
+const liveWord = $("#live-word");
 const liveDot = $(".live-dot i");
-const WORD = { connecting: "connecting", live: "live", stale: "stale", lost: "reconnecting" };
+let dimmed = false;                  // the lotus and the vitals are dimmed: what they show is not live
 
 function renderConn() {
   const s = conn.status;
   if (root.dataset.conn !== s) root.dataset.conn = s;
-  setText(liveWord, WORD[s] || s);
-  holdBreath(s === "stale" || s === "lost");
+  // the reading on the page is the one kept on this device, and the server has not spoken yet
+  root.toggleAttribute("data-kept", conn.kept);
+  setText(liveWord, lineWord(conn));
+  const dim = s === "stale" || s === "lost" || conn.kept;
+  if (dimmed && !dim) lift();
+  dimmed = dim;
+  holdBreath(dim);
   paintVerdictWord();
   renderBanner();
 }
 
 function renderBanner() {
-  const s = conn.status;
-  const quiet = quietSeconds();
-  let text = "";
-  if (s === "stale" && quiet !== null) text = `No new reading for ${duration(quiet)}. Waiting for the next one.`;
-  else if (s === "lost" && conn.hasData) text = `Lost touch with the server. Last reading ${quiet === null ? "a while ago" : quiet < 50 ? duration(quiet) + " ago" : ago(Date.now() / 1000 - quiet)}. Trying again.`;
-  else if (s === "lost") text = "Cannot reach the server yet. Trying again every few seconds.";
-  banner.hidden = !text;
-  setText(bannerText, text);
+  // With a reading on the page, the banner says what is wrong with the line. With none, the
+  // hero has all the room and says it itself.
+  if (paintBanner(conn.hasData ? lineWords(conn) : null)) {
+    stickHero();
+    // the page under the bar has just moved, by a glide or at once: an open note goes with its row
+    followNote(reducedMotion() ? 0 : cssMs("--t-base", 220));
+  }
   if (!conn.hasData) {
-    setText($("#verdict-word"), s === "lost" ? "No answer yet" : "Listening");
-    setText($("#verdict-headline"), s === "lost" ? "No pulse yet." : "One moment.");
-    setText($("#verdict-summary"), s === "lost"
-      ? "The server is not answering. It may be restarting, or this device may not be on a network that reaches it."
-      : "Finding the pulse of the server.");
+    const words = noPulseWords(conn);
+    setText($("#verdict-word"), words.word);
+    setText($("#verdict-headline"), words.headline);
+    setText($("#verdict-summary"), words.summary);
   }
 }
 
@@ -199,6 +313,11 @@ function init() {
   initTiles();
   initSections();
   initDetail();
+  initNotes();
+  initActions();
+  initOutlook();
+  initDemos();
+  initOffline();
   wideScreen.addEventListener("change", arrange);
   let resizeRaf = 0;
   window.addEventListener("resize", () => { cancelAnimationFrame(resizeRaf); resizeRaf = requestAnimationFrame(arrange); }, { passive: true });
@@ -210,23 +329,34 @@ function init() {
     for (const col of $$(".sections-col")) ro.observe(col);
   }
 
-  on("snapshot", (st, { first }) => {
+  on("snapshot", (st, { first, kept }) => {
     renderGreeting(st);
     renderFast(st);
     renderSections(st);
+    renderOutlook(st);
+    renderDemos(st);
+    renderNotes(st);
     renderSparks();
     renderDetail(st, true);
     arrange();
-    if (first) root.dataset.ready = "1";
+    if (first) {
+      root.dataset.ready = "1";
+      // A page that opens with nothing kept waits dimmed, like a kept reading does. Its first
+      // reading lifts the vitals the same way waking does, so both openings are one gesture.
+      if (!kept) lift();
+    }
   });
   on("tick", (st) => {
     if (!conn.hasData) return;
     renderFast(st);
+    renderNotes(st);
     renderSparks();
     renderDetail(st, false);
   });
   on("conn", renderConn);
   on("beat", beat);
+  // the page had only an old reading, and now the server speaks again: the lotus takes one deep breath
+  on("wake", deepBreath);
 
   // words like "2 h ago" and the greeting age even when no data changes
   setInterval(() => {

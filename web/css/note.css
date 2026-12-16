@@ -1,0 +1,234 @@
+/* Nadi: the note, the rows that open it, and "Ask an agent". See docs/design.md.
+   Colours and timings come only from the tokens of app.css and motion.css.
+
+   The note is one small card for the whole page (web/js/note.js). It grows out of the row it
+   belongs to, from the tip of its pointer, settles with the spring and leaves quickly. */
+
+/* ------------------------------------------------------------------ the card */
+.note {
+  --note-bg: color-mix(in srgb, var(--lv, var(--ink-3)) 4%, var(--sheet));
+  --note-line: color-mix(in srgb, var(--lv, var(--ink-3)) 34%, var(--line-2));
+  --note-rule: color-mix(in srgb, var(--lv, var(--ink-3)) 14%, var(--line));
+  /* placed in the document by note.js (left and top), so it scrolls with its row */
+  position: absolute; left: 0; top: 0; right: auto; bottom: auto; z-index: 60;
+  width: 360px; max-width: none; margin: 0; padding: 0; overflow: visible;
+  border: 1px solid var(--note-line); border-radius: var(--r-card);
+  background: var(--note-bg); color: var(--ink);
+  box-shadow: var(--shadow);
+  font: 400 15px/1.45 var(--font-sans); text-align: left;
+  transform-origin: var(--ox, 50%) var(--oy, 0);
+  /* closed, and the way out: quick */
+  opacity: 0; transform: scale(.92);
+  transition: opacity var(--t-quick) var(--ease-in), transform var(--t-quick) var(--ease-in);
+}
+/* the way in: the words are there at once, the shape settles */
+.note.is-open {
+  opacity: 1; transform: none;
+  transition: opacity var(--t-quick) linear, transform var(--t-base) var(--spring);
+}
+.note:focus { outline: none; }
+/* It floats above the page, so its shadow falls below it: the sheet's shadow (which is cast
+   upwards, for a sheet rising from the bottom edge) turned over. */
+.note::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
+  box-shadow: var(--shadow-sheet); transform: scaleY(-1);
+}
+@media (max-width: 479px) {
+  /* on a phone: as wide as the page allows */
+  .note { width: calc(100vw - 24px - var(--safe-l) - var(--safe-r)); }
+}
+
+/* the small pointer towards the element: a corner of the same paper, with the same edge */
+.note-tip {
+  position: absolute; width: 10px; height: 10px; border-top-left-radius: 3px;
+  background: var(--note-bg); border: 1px solid var(--note-line); border-right: 0; border-bottom: 0;
+}
+.note[data-side="bottom"] .note-tip { top: -6px; left: calc(var(--tip, 50%) - 5px); transform: rotate(45deg); }
+.note[data-side="top"] .note-tip { bottom: -6px; left: calc(var(--tip, 50%) - 5px); transform: rotate(225deg); }
+.note[data-side="right"] .note-tip { left: -6px; top: calc(var(--tip, 50%) - 5px); transform: rotate(-45deg); }
+.note[data-side="left"] .note-tip { right: -6px; top: calc(var(--tip, 50%) - 5px); transform: rotate(135deg); }
+
+/* the words. On a screen shorter than the note they scroll here, under the first line */
+.note-in {
+  padding: 9px 18px 16px; border-radius: 0 0 calc(var(--r-card) - 1px) calc(var(--r-card) - 1px);
+  overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+}
+/* and they fade at the edge where more of them wait, until that end is reached */
+.note.is-tall .note-in {
+  --fade-top: 0px; --fade-end: 34px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent, black var(--fade-top), black calc(100% - var(--fade-end)), transparent);
+  mask-image: linear-gradient(to bottom, transparent, black var(--fade-top), black calc(100% - var(--fade-end)), transparent);
+}
+.note.is-tall.is-scrolled .note-in { --fade-top: 20px; }
+.note.is-tall.is-end .note-in { --fade-end: 0px; }
+
+/* how serious: the first line, which stays put with its close button */
+.note-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 22px; padding: 14px 18px 0; }
+.note-level {
+  display: inline-flex; align-items: center; gap: 7px;
+  font: 650 12px/1 var(--font-sans); letter-spacing: .1em; text-transform: uppercase; color: var(--lv, var(--ink-2));
+}
+.note-level .ico { font-size: 17px; }
+/* the close button belongs to a note that was pressed open; a preview closes by itself */
+.note-close {
+  display: none; place-items: center; flex: none; width: 44px; height: 44px; margin: -11px -13px -11px 0;
+  border-radius: 50%; font-size: 18px; color: var(--ink-2); transition: background-color var(--t-base);
+}
+.note.is-pinned .note-close { display: inline-grid; }
+@media (hover: hover) { .note-close:hover { background: var(--wash); color: var(--ink); } }
+.note-close:active { background: var(--wash); }
+
+/* what failed */
+.note-title {
+  font: 560 21px/1.18 var(--font-serif); letter-spacing: -.014em;
+  font-variation-settings: "opsz" 36; text-wrap: balance; overflow-wrap: anywhere;
+}
+.note-detail { margin-top: 5px; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
+.note-since { margin-top: 4px; font-size: 13px; line-height: 1.35; color: var(--ink-2); }
+
+/* what happens next */
+.note-next { margin-top: 14px; padding-top: 13px; border-top: 1px solid var(--note-rule); }
+.note-next-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; min-height: 24px; }
+.note-mark {
+  --mk: var(--ink-2);
+  display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px 4px 7px; border-radius: 99px;
+  font: 650 12.5px/1.2 var(--font-sans); white-space: nowrap;
+  color: var(--mk); background: color-mix(in srgb, var(--mk) 11%, transparent);
+}
+.note-mark .ico { font-size: 15px; }
+.note-mark[data-heals="yes"] { --mk: var(--ok); }
+.note-mark[data-heals="no"] { --mk: var(--ink); }
+.note-next-text { margin-top: 7px; font-size: 15px; line-height: 1.45; text-wrap: pretty; overflow-wrap: anywhere; }
+
+/* ------------------------------------------------------------------ ask an agent */
+.note-act { margin-top: 15px; }
+
+.ask {
+  display: inline-grid; place-items: center; min-height: 44px; padding: 0 18px;
+  border-radius: 99px; background: var(--ink); color: var(--sheet);
+  font-weight: 650; font-size: 15px; line-height: 1;
+  transition: background-color var(--t-base) var(--ease-out), color var(--t-base) var(--ease-out), transform var(--t-quick) var(--ease-out);
+}
+.ask:active { transform: scale(.97); }
+/* its three faces (ask, calling, ask again) lie on top of each other: the width never changes with the word */
+.ask-face {
+  grid-area: 1 / 1; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap;
+  opacity: 0; transform: translateY(6px);
+  transition: opacity var(--t-quick) linear, transform var(--t-base) var(--ease-out);
+}
+.ask-face .ico { font-size: 18px; }
+.ask[data-phase="idle"] .ask-face[data-for="idle"],
+.ask[data-phase="calling"] .ask-face[data-for="calling"],
+.ask[data-phase="again"] .ask-face[data-for="again"] { opacity: 1; transform: none; }
+/* calling: the button rests, and a small pulse says the request is under way */
+.ask[data-phase="calling"] { background: color-mix(in srgb, var(--ink) 9%, transparent); color: var(--ink); cursor: default; }
+.ask[data-phase="calling"]:active { transform: none; }
+.ask-dot { position: relative; width: 8px; height: 8px; margin: 0 5px; border-radius: 50%; background: var(--s1); }
+.ask-dot::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: inherit; opacity: 0; }
+.ask[data-phase="calling"] .ask-dot::after { animation: note-beat var(--t-breath) var(--ease-out) infinite; }
+@keyframes note-beat { from { opacity: .55; transform: scale(1); } to { opacity: 0; transform: scale(3); } }
+
+.act-line { display: flex; gap: 7px; margin-top: 9px; font-size: 14px; line-height: 1.45; color: var(--ink-2); text-wrap: pretty; }
+.act-line-icon { display: none; flex: none; margin-top: 1px; font-size: 17px; color: var(--warn); }
+.act-line[data-kind="fail"] { color: var(--ink); }
+.act-line[data-kind="fail"] .act-line-icon { display: block; }
+.act-line.is-arriving { animation: rise-in var(--t-base) var(--ease-out) both; }
+
+/* the button turned into a link to the thread */
+.act-thread { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; transform-origin: 0 50%; }
+.act-thread.is-arriving { animation: settle-in var(--t-base) var(--spring) both; }
+/* the link is a full 44 px target; the margins take back the air that adds around a single line */
+.thread-link {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 44px; margin: -7px 0 -9px;
+  font-weight: 650; font-size: 15px; color: var(--accent-ink);
+  text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px;
+}
+.thread-link .ico { font-size: 17px; }
+.act-looking { display: flex; gap: 8px; padding: 4px 0; font-size: 15px; line-height: 1.45; }
+.act-looking .ico { flex: none; margin-top: 2px; font-size: 18px; color: var(--ink-2); }
+.act-asked { font-size: 13px; color: var(--ink-2); }
+.act-thread + .act-line { margin-top: 2px; }
+
+/* one quiet link at the bottom: where the row used to lead */
+.note-more {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 46px;
+  margin: 14px -18px -16px; padding: 0 14px 0 18px; border-top: 1px solid var(--note-rule);
+  border-radius: 0 0 calc(var(--r-card) - 1px) calc(var(--r-card) - 1px);
+  font-weight: 600; font-size: 14.5px; transition: background-color var(--t-base);
+}
+.note-more .ico { font-size: 16px; color: var(--ink-3); }
+@media (hover: hover) { .note-more:hover { background: var(--wash); } }
+.note-more:active { background: var(--wash); }
+.note-more:focus-visible { outline-offset: -3px; }
+
+/* ------------------------------------------------------------------ rows that have more to tell */
+/* the small sign: a chevron that turns over while the note is open */
+.more-sign { flex: none; font-size: 16px; color: var(--ink-3); opacity: .8; transition: transform var(--t-base) var(--ease-out), opacity var(--t-base); }
+.more-sign .ico { transform: rotate(90deg); }
+[aria-expanded="true"] > .more-sign { transform: rotate(180deg); opacity: 1; color: var(--ink-2); }
+
+/* the issues under the verdict: each one a button that opens its note */
+.issues { position: relative; }
+button.issue {
+  width: 100%; text-align: left;
+  transition: border-color var(--t-base), transform var(--t-quick) var(--ease-out);
+}
+button.issue:active { transform: scale(.985); }
+button.issue[aria-expanded="true"] { border-color: color-mix(in srgb, var(--lv) 64%, var(--line)); }
+.issue .issue-text { flex: 1; }
+.issue > .more-sign { margin-top: 3px; }
+.issue-asked { display: inline-flex; align-items: center; gap: 5px; margin-top: 3px; font-size: 12.5px; color: var(--ink-2); }
+.issue-asked .ico { font-size: 14px; }
+/* A new issue slides in. A mended one fades where it stood, out of the flow, and then the rows and
+   the page under them glide up to close the gap (main.js: transforms only, the layout steps once). */
+.issue-li.is-entering { animation: rise-in var(--t-base) var(--ease-out) both; }
+.issue-li.is-entering.is-after { animation-delay: var(--t-quick); }
+.issue-li.is-leaving { position: absolute; left: 0; right: 0; pointer-events: none; animation: note-leave var(--t-quick) var(--ease-in) both; }
+@keyframes note-leave { to { opacity: 0; transform: scale(.97); } }
+/* the last ones are leaving: the list already takes no room */
+.issues.is-empty { margin-top: 0; }
+
+/* a failed row further down: the whole row is the button */
+.row.has-note, .door.has-note, .updates.has-note { padding: 0; }
+.row-btn { position: relative; display: flex; flex: 1; gap: 12px; width: 100%; padding: 14px 16px; text-align: left; border-radius: 14px; }
+.row-btn .row-title { padding-right: 26px; }
+.row-btn .row-what, .row-btn .row-meta { display: block; }
+.row-btn > .more-sign, .door-btn > .more-sign { position: absolute; top: 16px; right: 14px; }
+.row-btn:focus-visible, .door-btn:focus-visible { outline-offset: -3px; }
+.updates.has-note .row-btn { border-radius: inherit; }
+.door-btn {
+  position: relative; display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 8px;
+  width: 100%; padding: 14px; text-align: left; border-radius: inherit;
+}
+.door-btn .door-text, .door-btn .door-name, .door-btn .door-what, .door-btn .door-detail { display: block; }
+.door-btn .door-name { padding-right: 22px; }
+.door-btn > .more-sign { top: 14px; right: 12px; }
+.hero-extra .door-btn { padding: 12px; gap: 6px; }
+.hero-extra .door-btn > .more-sign { top: 12px; right: 10px; }
+@media (hover: hover) {
+  .row-btn:hover > .more-sign, .door-btn:hover > .more-sign, button.issue:hover > .more-sign { opacity: 1; color: var(--ink-2); }
+}
+
+/* "See the service": the row the note meant shows itself once */
+.is-pointed { position: relative; }
+.is-pointed::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: color-mix(in srgb, var(--lv, var(--s1)) 16%, transparent);
+  animation: note-point var(--t-breath) var(--ease-in) both;
+}
+@keyframes note-point { from { opacity: 1; } to { opacity: 0; } }
+
+/* ------------------------------------------------------------------ the journal: a link to the thread */
+.entry-link {
+  position: relative; display: inline-flex; align-items: center; gap: 5px; margin-top: 3px;
+  font-weight: 650; font-size: 14px; line-height: 1.35; color: var(--accent-ink);
+  text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px;
+}
+.entry-link .ico { font-size: 15px; }
+/* a full-size target for a thumb, without making the entry taller */
+.entry-link::after { content: ""; position: absolute; inset: -12px -10px; }
+
+@media (prefers-reduced-motion: reduce) {
+  /* nothing travels: the note is simply there, then gone */
+  .note, .note.is-open { transform: none; }
+}

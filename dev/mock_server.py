@@ -18,6 +18,13 @@ Scenarios:
                 instead of Wi-Fi, no Tailscale, a CPU without fast and thrifty
                 cores, and nothing set up to watch (no services, doors or jobs)
 
+Demos (API.md "Demos"): calm, hot and on-battery have two running, a service and one started
+in a terminal; trouble has three, one of them a service that was stopped; busy has one with a
+long name and two ports; sparse and bare have the feature switched off. POST /api/act/demo
+really changes the list here: a stopped service stays and can be started, a stopped program
+leaves. The service among them is also one of the watched services, so stopping it shows the
+calm row "Stopped by Asha" under "What is running"; trouble starts with one such row.
+
 Dev-only endpoints (not part of the API contract):
     GET /dev/scenario?name=hot      switch the scenario while running
     GET /dev/stream?mode=ok         ok   = normal
@@ -25,6 +32,19 @@ Dev-only endpoints (not part of the API contract):
                                            (the page keeps its loading state)
                                     down = /api/* answers 503 and open streams
                                            are cut (the page shows "lost touch")
+    GET /dev/me?can_act=0           0 = this visitor may not press buttons, 1 = may (default)
+    GET /dev/agent?mode=ok          ok   = "Ask an agent" starts a made-up thread after a second
+                                    slow = the same, after 4 seconds
+                                    fail = the agent's program fails (502)
+                                    off  = this Nadi has no actions at all (as with no [actions] table)
+    GET /dev/demos?mode=ok          ok   = Stop and Start work, after about a second
+                                    slow = the same, after 4 seconds
+                                    fail = the stop or start fails (502, with a sentence)
+                                    off  = this Nadi has no demos (as with no [actions.demos] table)
+    GET /dev/reset                  forget the made-up threads; bring the demos back as they were, mode ok
+    GET /dev/forecast?mode=learning as = what the scenario says (default)
+                                    learning = the disk and the battery are both still learning
+                                               (a young history, in any scenario that has a battery)
     GET /dev/state                  what is set right now
 
 It sends the same security headers as the real backend, so a CSP problem shows
@@ -56,6 +76,9 @@ WEB_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file_
 
 SCENARIOS = ("calm", "busy", "hot", "on-battery", "trouble", "sparse", "bare")
 STREAM_MODES = ("ok", "hold", "down")
+AGENT_MODES = ("ok", "slow", "fail", "off")
+FORECAST_MODES = ("as", "learning")
+DEMO_MODES = ("ok", "slow", "fail", "off")
 
 CSP = (
     "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
@@ -81,7 +104,7 @@ MIME = {
     ".txt": "text/plain; charset=utf-8",
 }
 
-VERSION = "1.0.0-mock"
+VERSION = "1.1.0-mock"
 STARTED = time.time()
 BOOT_TS = math.floor(STARTED - 329383)          # "awake 3 d 19 h"
 UPTIME_GAP_S = 40 * 60                           # it was off for 40 minutes before that boot
@@ -109,12 +132,22 @@ class Dev:
         self.since = time.time()        # when the scenario was last switched
         self.version = 0
         self.cond = threading.Condition()
+        self.can_act = True             # may this visitor press a button? (GET /api/me)
+        self.agent_mode = "ok"          # what "Ask an agent" does
+        self.threads = {}               # issue key -> {"link", "ts"}: made-up agent threads
+        self.agent_events = []          # journal entries for them (and for the demos that were stopped or started)
+        self.demos_mode = "ok"          # what Stop and Start do
+        self.demo_changes = {}          # demo id -> {"state": "stopped" | "running" | "gone", "ts"}: what was pressed
+        self.demo_lock = threading.Lock()   # one stop or start at a time, as on the real server
+        self.forecast_mode = "as"       # "learning": every forecast is still learning
 
     def set(self, *, scenario: str | None = None, stream_mode: str | None = None) -> None:
         with self.cond:
             if scenario is not None and scenario != self.scenario:
                 self.scenario = scenario
                 self.since = time.time()
+                self.threads, self.agent_events = {}, []
+                self.demo_changes = {}
             if stream_mode is not None:
                 self.stream_mode = stream_mode
             self.version += 1
@@ -242,9 +275,16 @@ def battery_pct(t: float, scenario: str, since: float) -> float:
     return _clamp(100.0 - (t - unplugged) / 60 * 0.69, 5.0, 100.0)
 
 
+# How fast the main disk fills, in percent of the disk a day. The history and the outlook
+# (_forecast) both use it, so the dashed line on the chart carries on at the slope of the readings.
+DISK_GROWTH = {"trouble": 1.31, "bare": 0.0}
+DISK_GROWTH_CALM = 0.213
+
+
 def disk_pct(t: float, scenario: str) -> float:
-    grown = 12.1 - (time.time() - t) / 86400 * 0.017
-    return round(grown + (79.0 if scenario == "trouble" else 0.0), 1)
+    now_pct = 91.1 if scenario == "trouble" else 12.1
+    per_day = DISK_GROWTH.get(scenario, DISK_GROWTH_CALM)
+    return round(max(1.0, now_pct - (time.time() - t) / 86400 * per_day), 1)
 
 
 # --------------------------------------------------------------------------- snapshot
@@ -313,9 +353,141 @@ def _issues(scenario: str, now: float, s: dict, since: float, battery: dict) -> 
             failed, "Off-site copy did not finish well on its last run.")
         add("update.reboot", "watch", "A restart is needed to finish updates",
             "Some updates only take effect after a restart", now - 30000, "A restart is needed to finish updates.")
+    ahead = {"left": _dur(battery.get("time_left_s") or 3600), "run": _dur(_next_clock(now, 3, 20) - now)}
+    for issue in out:
+        then, heals = _NEXT.get(issue["key"], (None, None))
+        issue["next"], issue["self_heals"] = (then.format(**ahead) if then else None), heals
     order = ["ok", "watch", "warn", "crit"]
     out.sort(key=lambda i: (-order.index(i["level"]), i["since"], i["key"]))
     return out
+
+
+# What happens next, per issue: (sentence, does it usually mend itself).
+# The sentences are the real rules' own (backend/nadi/rules.py), word for word. Times are always
+# relative ("in about 5 h"), never a clock time: the page is read in other time zones.
+_NEXT = {
+    "temp.cpu": ("It cools down by itself when the work eases. At 100 °C the CPU slows itself down to stay safe.", True),
+    "power.battery": ("At this rate the battery is empty in about {left}, and then the server switches off. "
+                      "It charges by itself when the power is back.", None),
+    "door.cockpit": ("It stays closed until the program behind it runs again. "
+                     "Nadi cannot tell whether anything starts that program by itself.", None),
+    "service.photo-library": ("systemd started it again 5 times and then gave up. "
+                              "It stays down until someone starts it.", False),
+    "disk.main": ("At this rate the disk is full in about 6 days. Nothing frees space by itself.", False),
+    "disk.forecast": ("Nothing frees space by itself. A full disk stops programs from saving their work.", False),
+    "job.offsite-copy": ("It runs again in about {run}. If that run goes well, this clears by itself.", True),
+    "update.reboot": ("Nothing changes until the server is restarted. "
+                      "Until then it runs on as before, without those updates.", False),
+}
+
+THRESHOLDS = {"cpu_temp": [80, 90, 97], "ssd_temp": [70, 78, 83], "mem_available": [15, 8, 4],
+              "swap_used": [50, 80], "disk_used": [80, 90, 95], "battery_health": 70, "battery_low": 20,
+              "disk_days": 14}
+
+
+def _forecast(now: float, scenario: str) -> dict:
+    """Where the disk and the battery are heading, per scenario."""
+    learning_disk = {"state": "learning", "days_to_full": None, "full_ts": None, "per_day": None,
+                     "pct_per_day": None, "basis_days": 1.6}
+    learning_batt = {"state": "learning", "per_year_pct": None, "months_to_limit": None, "basis_days": 1.6}
+    if scenario == "sparse":            # a first start: nothing to go on yet
+        return {"ts": None, "disk": dict(learning_disk, basis_days=0.0), "battery": dict(learning_batt, basis_days=0.0)}
+    battery = {"state": "ok", "per_year_pct": -5.8, "months_to_limit": 49, "basis_days": 47.0}
+    if scenario == "bare":              # no battery, and a disk that is not growing
+        return {"ts": round(now - 1500, 1),
+                "disk": {"state": "steady", "days_to_full": None, "full_ts": None, "per_day": 0,
+                         "pct_per_day": 0.0, "basis_days": 30.0},
+                "battery": {"state": "none", "per_year_pct": None, "months_to_limit": None, "basis_days": 0.0}}
+    if scenario == "trouble":
+        days = 6.4
+        return {"ts": round(now - 1500, 1),
+                "disk": {"state": "ok", "days_to_full": days, "full_ts": round(now + days * 86400, 1),
+                         "per_day": int(DISK_TOTAL * DISK_GROWTH["trouble"] / 100), "pct_per_day": DISK_GROWTH["trouble"],
+                         "basis_days": 30.0},
+                "battery": battery}
+    days = 412.0
+    return {"ts": round(now - 1500, 1),
+            "disk": {"state": "ok", "days_to_full": days, "full_ts": round(now + days * 86400, 1),
+                     "per_day": int(DISK_TOTAL * DISK_GROWTH_CALM / 100), "pct_per_day": round(DISK_GROWTH_CALM, 2),
+                     "basis_days": 30.0},
+            "battery": battery}
+
+
+def _forecast_dev(forecast: dict) -> dict:
+    """The forecast as the dev switch wants it: with "learning", a history of 1.6 days for both."""
+    if DEV.forecast_mode != "learning":
+        return forecast
+    out = dict(forecast)
+    out["disk"] = {"state": "learning", "days_to_full": None, "full_ts": None, "per_day": None,
+                   "pct_per_day": None, "basis_days": 1.6}
+    if (forecast.get("battery") or {}).get("state") != "none":
+        out["battery"] = {"state": "learning", "per_year_pct": None, "months_to_limit": None, "basis_days": 1.6}
+    return out
+
+
+def _uptime(now: float, scenario: str) -> dict:
+    """The uptime record, per scenario. Days are those of the server's clock (UTC here)."""
+    if scenario == "sparse":
+        record_days, gaps = 2, []
+    elif scenario == "bare":
+        record_days, gaps = 64, []
+    else:
+        record_days = 47
+        # counted back from when the mock started, not from "now": an outage in the past does not move
+        gaps = [(BOOT_TS - UPTIME_GAP_S, BOOT_TS, "off"),                       # the restart before this boot
+                (STARTED - 86400 * 12.3, STARTED - 86400 * 12.3 + 250, "blind"),        # a deploy of Nadi
+                (STARTED - 86400 * 21.6, STARTED - 86400 * 21.6 + 95 * 60, "off")]      # a power cut
+        if scenario == "trouble":
+            gaps += [(STARTED - 86400 * 2.2, STARTED - 86400 * 2.2 + 26 * 60, "off"),
+                     (STARTED - 86400 * 9.1, STARTED - 86400 * 9.1 + 3.2 * 3600, "off")]
+    since = now - record_days * 86400 + 3 * 3600
+    today = int(now // 86400) * 86400
+    days = []
+    for back in range(29, -1, -1):
+        start, end = today - back * 86400, today - back * 86400 + 86400
+        if end <= since:
+            continue                                                            # before the record began
+        down = sum(max(0.0, min(e, end) - max(s, start)) for s, e, kind in gaps if kind == "off")
+        blind = sum(max(0.0, min(e, end) - max(s, start)) for s, e, kind in gaps if kind == "blind")
+        days.append({"day": start, "down_s": int(down), "blind_s": int(blind)})
+    window = min(30 * 86400, now - since)
+    down_all = sum(max(0.0, min(e, now) - max(s, now - window)) for s, e, kind in gaps if kind == "off")
+    return {"since_ts": round(since, 1),
+            "pct_30d": round(100.0 * (1 - down_all / window), 2) if window > 0 else None,
+            "days": days,
+            "outages": [{"start": round(s, 1), "end": round(e, 1), "kind": kind}
+                        for s, e, kind in sorted(gaps, key=lambda g: -g[0])]}
+
+
+def _brief(snap: dict) -> str:
+    verdict = snap.get("verdict") or {}
+    name = (snap.get("host") or {}).get("name") or "The server"
+    headline = (verdict.get("headline") or "at peace").lower()
+    summary = (verdict.get("summary") or "").replace("°C", "degrees")
+    return f"{name[:1].upper() + name[1:]} is {headline}. {summary}".strip()
+
+
+def _worker_script() -> bytes | None:
+    """web/sw.js with a build mark and the page's file list in front, as the real backend sends it."""
+    path = os.path.join(WEB_ROOT, "sw.js")
+    if not os.path.isfile(path):
+        return None
+    with open(path, "rb") as f:
+        script = f.read()
+    exts = (".html", ".css", ".js", ".woff2", ".svg", ".png", ".webmanifest", ".ico")
+    mark, files = hashlib.sha256(script), []
+    for folder, dirs, names in os.walk(WEB_ROOT):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in sorted(names):
+            rel = os.path.relpath(os.path.join(folder, name), WEB_ROOT).replace(os.sep, "/")
+            if name.startswith(".") or rel == "sw.js" or os.path.splitext(name)[1].lower() not in exts:
+                continue
+            st = os.stat(os.path.join(folder, name))
+            mark.update(f"{rel}:{st.st_size}:{st.st_mtime_ns}\n".encode())
+            files.append(rel)
+    paths = ["./"] + ["./" + rel for rel in files if rel != "index.html"]
+    head = f"const NADI_BUILD = {json.dumps(mark.hexdigest()[:16])};\nconst NADI_FILES = {json.dumps(paths)};\n"
+    return head.encode() + script
 
 
 _FRACTIONS = (
@@ -346,8 +518,11 @@ def _verdict(issues: list[dict], cpu_c, mem_pct, battery: dict) -> dict:
             parts.append("plugged in and fully charged" if battery.get("present") else "plugged in")
         summary = (", ".join(parts) + ".") if parts else "All is well."
         summary = summary[:1].upper() + summary[1:]
-    return {"level": level, "headline": headline, "summary": summary,
-            "issues": [{k: v for k, v in i.items() if not k.startswith("_")} for i in issues]}
+    shown = [{k: v for k, v in i.items() if not k.startswith("_")} for i in issues]
+    if DEV.agent_mode != "off":
+        for issue in shown:
+            issue["thread"] = DEV.threads.get(issue["key"])
+    return {"level": level, "headline": headline, "summary": summary, "issues": shown}
 
 
 _NO_BATTERY = {
@@ -466,7 +641,7 @@ def _events(scenario: str, now: float, since: float) -> list[dict]:
     ev = []
 
     def add(ts, level, kind, title, detail):
-        ev.append({"ts": round(ts, 1), "level": level, "kind": kind, "title": title, "detail": detail})
+        ev.append({"ts": round(ts, 1), "level": level, "kind": kind, "title": title, "detail": detail, "link": None})
 
     add(BOOT_TS, "info", "boot", "Woke up", "The server started.")
     add(BOOT_TS + 55, "info", "nadi", "Nadi is watching", "Nadi started keeping an eye on the server.")
@@ -505,26 +680,93 @@ def _events(scenario: str, now: float, since: float) -> list[dict]:
     return ev[:40]
 
 
+def _demos_on(scenario: str) -> bool:
+    """Is the feature switched on? Not without actions at all, and not on the two sparse machines."""
+    return DEV.agent_mode != "off" and DEV.demos_mode != "off" and scenario not in ("sparse", "bare")
+
+
+def _demo_list(scenario: str, now: float) -> list[dict]:
+    """The scenario's demos before anything was pressed. `_mem` is what a stopped one holds once it runs again."""
+    def demo(id_, kind, name, project, programs, ports, since, mem, state="running"):
+        running = state == "running"
+        held = int(mem * (0.985 + 0.03 * _smooth(now, 90, id_)))
+        return {"id": id_, "kind": kind, "name": name, "project": project,
+                "programs": programs if running else [], "ports": ports, "state": state,
+                "since": round(float(since), 1), "mem": held if running else None,
+                "can_start": kind == "unit" and not running, "_mem": held, "_programs": programs}
+
+    garden = demo("u-3f9a1c2b7d", "unit", "Garden notes", "garden-notes", ["python3"], [8420], BOOT_TS + 70, 212000000)
+    game = demo("p-91be02aa4c", "process", "midnight-game", "midnight-game", ["node"], [5173], STARTED - 3900,
+                96000000)
+    if scenario == "trouble":
+        return [
+            garden,
+            # two programs listen in this folder: the server, and the coding agent that started it
+            demo("p-5d20c7e1b9", "process", "tide-table", "tide-table", ["claude", "node"], [5173, 5174],
+                 STARTED - 26 * 3600, 148000000),
+            # a service that was stopped through Nadi five minutes before the mock started: it stays listed
+            demo("u-7c11d0e9a2", "unit", "Photo wall", "photo-wall", ["node"], [8090], STARTED - 300, 61000000,
+                 state="stopped"),
+        ]
+    if scenario == "busy":
+        # a folder with a long name, for the narrowest phone
+        return [demo("p-0b6f4a83de", "process", "weekend-recipe-box-prototype-with-search",
+                     "weekend-recipe-box-prototype-with-search", ["node"], [3000, 3001], STARTED - 2.1 * 86400,
+                     388000000)]
+    return [garden, game]
+
+
+def _demos(now: float, scenario: str) -> dict:
+    """`demos` of the snapshot: the scenario's list with what was pressed laid over it."""
+    if not _demos_on(scenario):
+        return {"ts": None, "items": []}
+    items = []
+    for d in _demo_list(scenario, now):
+        change = DEV.demo_changes.get(d["id"])
+        if change:
+            if change["state"] == "gone":
+                continue
+            running = change["state"] == "running"
+            d = dict(d, state=change["state"], since=change["ts"], mem=d["_mem"] if running else None,
+                     programs=d["_programs"] if running else [], can_start=d["kind"] == "unit" and not running)
+        items.append({k: v for k, v in d.items() if not k.startswith("_")})
+    # Nadi looks every 30 seconds
+    return {"ts": round(now - (now - STARTED) % 30, 1), "items": items}
+
+
 def _services(now: float, trouble: bool) -> list[dict]:
-    def svc(key, label, what, scope, since, mem, state="active", ok=True):
+    # auto_restart: does systemd start it again by itself after a crash. restarts: how often it has.
+    def svc(key, label, what, scope, since, mem, state="active", ok=True, auto_restart=True, restarts=0):
         return {"key": key, "label": label, "what": what, "scope": scope, "state": state, "ok": ok,
-                "since": round(float(since), 1), "mem": mem}
+                "since": round(float(since), 1), "mem": mem, "auto_restart": auto_restart, "restarts": restarts, "stopped_by": None}
 
     return [
         svc("media-server", "Media server", "Films and series for the living room", "user", BOOT_TS + 41, 1508401152),
+        # in "trouble" systemd started it again five times and then gave up
         svc("photo-library", "Photo library", "Every phone's photos, kept safe here", "user", now - 2520, None,
-            state="failed", ok=False) if trouble else
+            state="failed", ok=False, restarts=5) if trouble else
         svc("photo-library", "Photo library", "Every phone's photos, kept safe here", "user", BOOT_TS + 44, 593494016),
         svc("notes-sync", "Notes sync", "Keeps notes the same on every device", "user", now - 3600 * 70 + 95, 31352422),
-        # a probe has no memory figure, and no "since" until Nadi has seen it change
-        dict(svc("home-automation", "Home automation", "Lights, sensors and schedules", "probe", 0, None, state="healthy"),
-             since=None),
+        # a probe has no memory figure, no "since" until Nadi has seen it change, and nothing known about restarts
+        dict(svc("home-automation", "Home automation", "Lights, sensors and schedules", "probe", 0, None, state="healthy",
+                 auto_restart=None, restarts=None), since=None),
         svc("docker", "Docker", "Runs the apps, each in its own box", "system", BOOT_TS + 12, 148897792),
         svc("tailscaled", "Tailscale", "The private network between your devices", "system", BOOT_TS + 9, 61865984),
-        svc("ufw", "Firewall", "Blocks everything except the ways in", "system", BOOT_TS + 6, None),
+        # a one-shot that sets the rules and ends: nothing to start again
+        svc("ufw", "Firewall", "Blocks everything except the ways in", "system", BOOT_TS + 6, None, auto_restart=False),
         svc("unattended-upgrades", "Auto updates", "Installs security fixes by itself", "system", BOOT_TS + 15, 16672358),
         svc("nadi", "Nadi", "This page: it takes the pulse every 2 seconds", "user", BOOT_TS + 55, 39845888),
     ]
+
+
+def _watched_demos(demos: dict) -> list[dict]:
+    """The demos that are services, as watched services too: one that was stopped from the page is no trouble.
+    systemd calls it failed when the program ends with an error code on being told to stop."""
+    return [{"key": d["project"], "label": d["name"], "what": "Runs from its project folder", "scope": "user",
+             "state": "active" if d["state"] == "running" else "failed", "ok": d["state"] == "running",
+             "since": d["since"], "mem": d["mem"], "auto_restart": True, "restarts": 0,
+             "stopped_by": None if d["state"] == "running" else "Asha"}
+            for d in demos["items"] if d["kind"] == "unit"]
 
 
 def _doors(trouble: bool) -> list[dict]:
@@ -618,8 +860,15 @@ def snapshot(now: float | None = None) -> dict:
         "updates": {"pending": 14, "security": 3, "reboot_required": True, "last_run_ts": _last_clock(now, 6, 49)}
         if trouble else {"pending": 0, "security": 0, "reboot_required": False, "last_run_ts": _last_clock(now, 6, 49)},
         "procs": _procs(now, scenario),
-        "events": _events(scenario, now, since),
+        "events": sorted(DEV.agent_events + _events(scenario, now, since), key=lambda e: -e["ts"])[:40],
+        "forecast": _forecast_dev(_forecast(now, scenario)),
+        "uptime": _uptime(now, scenario),
+        "thresholds": dict(THRESHOLDS),
+        "actions": {"agent": DEV.agent_mode != "off"},
     })
+    snap["actions"]["demos"] = _demos_on(scenario)
+    snap["demos"] = _demos(now, scenario)
+    snap["services"] += _watched_demos(snap["demos"])
 
     if sparse:
         snap["host"].update({"model": None, "kernel": None, "cpu_model": None, "tz": None})
@@ -786,7 +1035,101 @@ class Handler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_POST(self):
-        self._json({"error": "read-only"}, 405)
+        path = urlparse(self.path).path
+        if path == "/api/act/demo" and not PROXY:
+            return self._act_demo()
+        if path != "/api/act/agent" or DEV.agent_mode == "off" or PROXY:
+            return self._send(405, b"Method Not Allowed\n", "text/plain; charset=utf-8", {"Allow": "GET, HEAD"})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(min(length, 1024)) or b"{}")
+            key = body.get("issue") if isinstance(body, dict) else None
+        except (ValueError, OSError):
+            key = None
+        if not isinstance(key, str) or self.headers.get("X-Nadi-Action") != "1":
+            return self._json({"ok": False, "error": "bad-request", "say": "That request was not understood."}, 400)
+        if not DEV.can_act:
+            return self._json({"ok": False, "error": "not-allowed",
+                               "say": "This device is not allowed to ask an agent."}, 403)
+        issue = next((i for i in snapshot()["verdict"]["issues"] if i["key"] == key), None)
+        if issue is None:
+            return self._json({"ok": False, "error": "no-such-issue",
+                               "say": "That is no longer showing. It may have mended itself."}, 404)
+        if key in DEV.threads:
+            return self._json({"ok": True, "thread": DEV.threads[key], "existing": True})
+        time.sleep(4.0 if DEV.agent_mode == "slow" else 1.1)
+        if DEV.agent_mode == "fail":
+            return self._json({"ok": False, "error": "agent-failed",
+                               "say": "The agent could not be started. Nothing was changed."}, 502)
+        now = round(time.time(), 1)
+        thread = {"link": "https://app.t3.codes/threads/example/" + key.replace(".", "-"), "ts": now}
+        with DEV.cond:
+            DEV.threads[key] = thread
+            DEV.agent_events.append({"ts": now, "level": "info", "kind": "agent",
+                                     "title": "An agent was asked to look",
+                                     "detail": "About: %s." % issue["title"], "link": thread["link"]})
+            DEV.version += 1
+            DEV.cond.notify_all()
+        return self._json({"ok": True, "thread": thread, "existing": False})
+
+    def _act_demo(self):
+        """POST /api/act/demo: stop or start one demo, with the checks the agent route has."""
+        if DEV.agent_mode == "off":                 # no [actions] table at all
+            return self._send(405, b"Method Not Allowed\n", "text/plain; charset=utf-8", {"Allow": "GET, HEAD"})
+        demo_id = verb = None
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(min(length, 1024)) or b"{}") if length <= 1024 else None
+            if isinstance(body, dict):
+                demo_id, verb = body.get("demo"), body.get("do")
+        except (ValueError, OSError):
+            pass
+        if not isinstance(demo_id, str) or verb not in ("stop", "start") or self.headers.get("X-Nadi-Action") != "1":
+            return self._json({"ok": False, "error": "bad-request", "say": "That request was not understood."}, 400)
+        if not DEV.can_act:
+            return self._json({"ok": False, "error": "not-allowed",
+                               "say": "This device is not allowed to stop or start things."}, 403)
+        scenario = DEV.scenario
+        if not _demos_on(scenario):
+            return self._json({"ok": False, "error": "not-enabled",
+                               "say": "Stopping demos is not set up on this Nadi."}, 503)
+
+        def find():
+            return next((d for d in _demos(time.time(), scenario)["items"] if d["id"] == demo_id), None)
+
+        item = find()
+        if item is None:
+            return self._json({"ok": False, "error": "no-such-demo",
+                               "say": "That is no longer in the list. It may have stopped by itself."}, 404)
+        if verb == "start" and item["kind"] != "unit":
+            return self._json({"ok": False, "error": "cannot-start",
+                               "say": "Nadi cannot start %s. It does not know how it was started." % item["name"]}, 409)
+        if not DEV.demo_lock.acquire(blocking=False):
+            return self._json({"ok": False, "error": "busy",
+                               "say": "Another stop or start is still under way. Try again in a moment."}, 429)
+        try:
+            name = item["name"]
+            want = "stopped" if verb == "stop" else "running"
+            if item["state"] != want:               # stopping what is stopped, or starting what runs, is done already
+                time.sleep(4.0 if DEV.demos_mode == "slow" else 0.9)
+                if DEV.demos_mode == "fail":
+                    say = ("%s is still running after the wait. Nothing else was changed." % name if verb == "stop"
+                           else "systemd would not start %s. It stays stopped." % name)
+                    return self._json({"ok": False, "error": "failed", "say": say}, 502)
+                now = round(time.time(), 1)
+                with DEV.cond:
+                    gone = verb == "stop" and item["kind"] != "unit"
+                    DEV.demo_changes[demo_id] = {"state": "gone" if gone else want, "ts": now}
+                    DEV.agent_events.append({
+                        "ts": now, "level": "info", "kind": "action",
+                        "title": "%s was %s" % (name, "stopped" if verb == "stop" else "started again"),
+                        "detail": "Asha asked for it, from a phone.", "link": None})
+                    DEV.version += 1
+                    DEV.cond.notify_all()
+            say = "%s is stopped." % name if verb == "stop" else "%s is running again." % name
+            return self._json({"ok": True, "demo": find(), "say": say})
+        finally:
+            DEV.demo_lock.release()
 
     do_PUT = do_DELETE = do_PATCH = do_POST
 
@@ -807,9 +1150,47 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": False, "error": f"unknown mode, use one of {list(STREAM_MODES)}"}, 400)
             DEV.set(stream_mode=mode)
             return self._json({"ok": True, "stream_mode": DEV.stream_mode})
+        if path == "/dev/me":
+            DEV.can_act = (q.get("can_act") or ["1"])[0] not in ("0", "false", "no")
+            return self._json({"ok": True, "can_act": DEV.can_act})
+        if path == "/dev/agent":
+            mode = (q.get("mode") or [""])[0]
+            if mode not in AGENT_MODES:
+                return self._json({"ok": False, "error": f"unknown mode, use one of {list(AGENT_MODES)}"}, 400)
+            DEV.agent_mode = mode
+            DEV.set()
+            return self._json({"ok": True, "agent_mode": DEV.agent_mode})
+        if path == "/dev/demos":
+            mode = (q.get("mode") or [""])[0]
+            if mode not in DEMO_MODES:
+                return self._json({"ok": False, "error": f"unknown mode, use one of {list(DEMO_MODES)}"}, 400)
+            DEV.demos_mode = mode
+            DEV.set()
+            return self._json({"ok": True, "demos_mode": DEV.demos_mode})
+        if path == "/dev/reset":
+            DEV.threads, DEV.agent_events = {}, []
+            DEV.demos_mode, DEV.demo_changes = "ok", {}
+            DEV.set()
+            return self._json({"ok": True})
+        if path == "/dev/forecast":
+            mode = (q.get("mode") or [""])[0]
+            if mode not in FORECAST_MODES:
+                return self._json({"ok": False, "error": f"unknown mode, use one of {list(FORECAST_MODES)}"}, 400)
+            DEV.forecast_mode = mode
+            DEV.set()
+            return self._json({"ok": True, "forecast_mode": DEV.forecast_mode})
         if path == "/dev/state":
             return self._json({"ok": True, "scenario": DEV.scenario, "stream_mode": DEV.stream_mode,
-                               "scenarios": SCENARIOS, "stream_modes": STREAM_MODES})
+                               "can_act": DEV.can_act, "agent_mode": DEV.agent_mode,
+                               "forecast_mode": DEV.forecast_mode,
+                               "demos_mode": DEV.demos_mode, "demo_modes": DEMO_MODES,
+                               "scenarios": SCENARIOS, "stream_modes": STREAM_MODES, "agent_modes": AGENT_MODES})
+        if path == "/sw.js":
+            script = _worker_script()
+            if script is None:
+                return self._send(404, b"not found", "text/plain; charset=utf-8")
+            return self._send(200, script, "text/javascript; charset=utf-8",
+                              {"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
         if path.startswith("/api/"):
             if DEV.stream_mode == "down":
@@ -820,6 +1201,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(snapshot())
             if path == "/api/health":
                 return self._json({"ok": True, "ts": round(time.time(), 1), "version": VERSION})
+            if path == "/api/me":
+                on = DEV.agent_mode != "off"
+                return self._json({"can_act": on and DEV.can_act, "name": "Asha" if on else None,
+                                   "device": "phone" if on else None,
+                                   "why": None if on and DEV.can_act else "not-allowed" if on else "not-enabled"})
+            if path == "/api/brief":
+                snap = snapshot()
+                if (q.get("format") or ["text"])[-1] == "json":
+                    v = snap["verdict"]
+                    return self._json({"level": v["level"], "headline": v["headline"], "text": _brief(snap),
+                                       "issues": [{"key": i["key"], "level": i["level"], "title": i["title"]}
+                                                  for i in v["issues"]], "ts": snap["ts"]})
+                return self._send(200, (_brief(snap) + "\n").encode(), "text/plain; charset=utf-8",
+                                  {"Cache-Control": "no-store"})
             if path == "/api/history":
                 rng = (q.get("range") or ["1h"])[-1]
                 if rng not in RANGES:

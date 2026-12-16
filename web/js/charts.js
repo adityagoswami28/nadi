@@ -2,9 +2,19 @@
 // Rules followed (dataviz): thin marks, hairline solid grid, dashed reference lines with a name and
 // number, gaps where there is no data, one axis, text in ink (never in the series colour),
 // a crosshair tooltip that lists every series, keyboard access, and a table twin for every chart.
+// An outlook (where a line is heading) is the same line continued in dashes past "now", on the same
+// time scale as the readings, so its slope can be trusted; the readings keep most of the width.
 
-import { h, s, clear, setStyle } from "./dom.js";
+import { h, s, clear, setStyle, reducedMotion } from "./dom.js";
 import { isNum, niceTicks, niceCeil, clamp, clock, weekday, dateShort, dateTime, num } from "./format.js";
+
+/** A timing token of motion.css in milliseconds, so a drawing made in script moves like the rest. */
+function motionMs(name, fallback) {
+  const raw = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const v = parseFloat(raw);
+  if (!Number.isFinite(v)) return fallback;
+  return /ms$/.test(raw) ? v : v * 1000;
+}
 
 // ---------------------------------------------------------------- meter
 
@@ -181,6 +191,15 @@ function tipTime(ts, range) {
  *     thresholds: [{ v, label }],          // dashed reference lines
  *     showThresholds: true,                // stretch the axis so they are in view
  *     name: "CPU busy",
+ *     outlook: {                           // or null: continue one series past its last reading
+ *       key, perDay,                       // which series, and its change in a day at this rate
+ *       ahead,                             // how far to look, in seconds
+ *       lo, hi,                            // the line stops where it reaches one of these
+ *       label: "Outlook",                  // its name in the tooltip
+ *       endLabel: "full 21 Dec",           // written where it reaches hi, when it does in view
+ *       say: "At this rate…",              // the same in words, for the table and screen readers
+ *       wait: 0,                           // ms before it is drawn forward (a sheet still sliding in)
+ *     },
  *   })
  */
 export function createChart(host) {
@@ -202,6 +221,8 @@ export function createChart(host) {
   let hover = -1;        // index under the crosshair, or -1
   let tableOn = false;
   let touchHideTimer = 0;
+  let hadOutlook = false; // the dashed line draws itself forward when it first appears, not on every redraw
+  let drawRaf = 0, drawTimer = 0;
 
   const gCross = s("g", { class: "chart-cross", visibility: "hidden" });
 
@@ -219,8 +240,33 @@ export function createChart(host) {
     return w;
   }
 
+  /** Where a series is heading: its last reading, and the same line carried on at the rate given. */
+  function outlookOf(shown, n, step) {
+    const o = model.outlook;
+    if (!o || !isNum(o.perDay) || !(o.ahead > 0) || !(step > 0) || n < 2) return null;
+    const se = shown.find((x) => x.key === o.key);
+    if (!se) return null;
+    let from = n - 1;
+    while (from >= 0 && !isNum(se.values[from])) from--;
+    if (from < n - 3) return null;                         // the newest reading is old: nothing to carry on from
+    const v0 = se.values[from];
+    const perStep = (o.perDay * step) / 86400;
+    const at = (i) => clamp(v0 + perStep * (i - from), o.lo ?? -Infinity, o.hi ?? Infinity);
+    const extra = Math.max(1, Math.round(o.ahead / step));
+    let end = n - 1 + extra, reaches = false;
+    // it stops where it reaches the top (a full disk) or the bottom, if that is in view
+    const limit = perStep > 0 ? o.hi : perStep < 0 ? o.lo : null;
+    if (isNum(limit) && perStep !== 0) {
+      const hit = from + (limit - v0) / perStep;
+      if (hit <= end) { end = Math.max(from, hit); reaches = perStep > 0; }
+    }
+    return { se, from, v0, at, extra, end, reaches, label: o.label || "Outlook", endLabel: o.endLabel || "", say: o.say || "", wait: o.wait || 0 };
+  }
+
   function draw() {
     if (!model || W < 60) return;
+    cancelAnimationFrame(drawRaf);
+    clearTimeout(drawTimer);
     clear(svg);
     const { t, series, unit, thresholds = [], range } = model;
     const n = t.length;
@@ -234,6 +280,7 @@ export function createChart(host) {
       empty.hidden = false;
       empty.textContent = model.loading ? "Reading the history" : "No readings for this stretch yet.";
       geo = null;
+      hadOutlook = false;
       hideTip();
       svg.setAttribute("aria-label", (model.name || "History") + ": no readings yet.");
       return;
@@ -258,9 +305,12 @@ export function createChart(host) {
     const gutter = clamp(Math.max(...labelsY.map((l) => l.length)) * 6.4 + 10, 30, 64);
     const m = { l: gutter, r: 10, t: 14, b: 26 };
     const pw = W - m.l - m.r, ph = H - m.t - m.b;
-    const x = (i) => m.l + (n === 1 ? pw / 2 : (i / (n - 1)) * pw);
+    // an outlook adds places to the right of the newest reading, at the same width per reading
+    const look = outlookOf(shown, n, model.step);
+    const places = n - 1 + (look ? look.extra : 0);
+    const x = (i) => m.l + (places === 0 ? pw / 2 : (i / places) * pw);
     const y = (v) => m.t + ph - ((clamp(v, lo, hi) - lo) / (hi - lo)) * ph;
-    geo = { m, pw, ph, x, y, n, lo, hi };
+    geo = { m, pw, ph, x, y, n, lo, hi, places, look, last: look ? Math.floor(look.end) : n - 1 };
 
     // ---- grid and y labels (solid hairlines, one step off the surface)
     const gGrid = s("g", { class: "chart-grid" });
@@ -274,11 +324,11 @@ export function createChart(host) {
 
     // ---- x labels
     const gX = s("g", { class: "chart-xaxis" });
-    const tEnd = t[n - 1] + (model.step || 0);
-    const span = tEnd - t[0] || 1;
+    const tLast = t[n - 1] + (look ? look.extra * model.step : 0);        // the right edge of the plot, as a time
+    const span = tLast - t[0] || model.step || 1;
     let lastRight = -Infinity;
-    for (const tk of timeTicks(t[0], t[n - 1], range, pw > 520)) {
-      const xx = m.l + ((tk.t - t[0]) / (t[n - 1] - t[0] || span)) * pw;
+    for (const tk of timeTicks(t[0], tLast, range, pw > 520)) {
+      const xx = m.l + ((tk.t - t[0]) / span) * pw;
       const half = tk.label.length * 3.1;
       let anchor = "middle", lx = xx;
       if (xx - half < m.l - 4) { anchor = "start"; lx = Math.max(xx, m.l - 4); }
@@ -290,6 +340,9 @@ export function createChart(host) {
       gX.append(s("text", { x: lx, y: H - 7, "text-anchor": anchor, class: "chart-xtick" }, tk.label));
     }
     svg.append(gX);
+
+    // ---- the days ahead: a faint wash behind everything, so "not yet" looks different from "no reading"
+    if (look) svg.append(s("rect", { class: "chart-ahead", x: x(look.from), y: m.t, width: Math.max(0, W - m.r - x(look.from)), height: ph }));
 
     // ---- data: washes first, then peaks, then the main lines
     const gData = s("g", { class: "chart-data" });
@@ -324,10 +377,49 @@ export function createChart(host) {
     for (const se of shown) if (se.kind !== "peak") gLines.append(s("path", { d: linePath(se._segs), class: "chart-line c-" + se.color }));
     svg.append(gLines, gRefNames);
 
+    // ---- the outlook: the line carried on in dashes from the newest reading, which gets a dot ("now")
+    if (look) {
+      const x0 = x(look.from), y0 = y(look.v0), x1 = x(look.end), y1 = y(look.at(look.end));
+      const line = (px, py) => `M${x0.toFixed(1)} ${y0.toFixed(1)}L${px.toFixed(1)} ${py.toFixed(1)}`;
+      const path = s("path", { class: "chart-line chart-outlook c-" + look.se.color, d: line(x1, y1) });
+      const gEnd = s("g", { class: "chart-outlook-end" });
+      if (look.reaches) {
+        gEnd.append(s("circle", { class: "chart-outlook-ring c-" + look.se.color, cx: x1, cy: y1, r: 3.6 }));
+        if (look.endLabel) {
+          // above the top line, ending over the ring; pulled left when the ring is close to the edge
+          const lx = Math.min(x1 + 5, W - 1);
+          gEnd.append(s("text", { class: "chart-reflabel", x: lx, y: y1 - 8, "text-anchor": "end" }, look.endLabel));
+        }
+      }
+      svg.append(s("g", { class: "chart-data" }, path, gEnd,
+        s("circle", { class: "chart-nowdot c-" + look.se.color, cx: x0, cy: y0, r: 3.4 })));
+
+      if (!hadOutlook && !reducedMotion()) {
+        // drawn forward once: it starts at "now" and runs out to its end, then the end mark settles in
+        path.setAttribute("d", line(x0, y0));
+        gEnd.setAttribute("visibility", "hidden");
+        const dur = motionMs("--t-slow", 420);
+        const run = () => {
+          const t0 = performance.now();
+          const step = (now) => {
+            const f = clamp((now - t0) / dur, 0, 1);
+            const e = 1 - Math.pow(1 - f, 3);
+            path.setAttribute("d", line(x0 + (x1 - x0) * e, y0 + (y1 - y0) * e));
+            if (f < 1) drawRaf = requestAnimationFrame(step);
+            else { gEnd.removeAttribute("visibility"); gEnd.classList.add("is-in"); }
+          };
+          drawRaf = requestAnimationFrame(step);
+        };
+        if (look.wait > 0) drawTimer = setTimeout(run, look.wait); else run();
+      }
+    }
+    hadOutlook = !!look;
+
     // ---- crosshair layer
     clear(gCross);
     gCross.append(s("line", { class: "chart-crossline", y1: m.t, y2: m.t + ph }));
     for (const se of shown) gCross.append(s("circle", { class: "chart-crossdot c-" + se.color, r: 4.5, "data-key": se.key }));
+    if (look) gCross.append(s("circle", { class: "chart-crossdot is-outlook c-" + look.se.color, r: 4.5 }));
     svg.append(gCross);
     model._shown = shown;
 
@@ -335,7 +427,7 @@ export function createChart(host) {
       const v = [...se.values].reverse().find(isNum);
       return `${se.label} ${isNum(v) ? unit.full(v) : "no reading"}`;
     });
-    svg.setAttribute("aria-label", `${model.name || "History"}. Latest: ${lastVals.join(", ")}.`);
+    svg.setAttribute("aria-label", `${model.name || "History"}. Latest: ${lastVals.join(", ")}.${look && look.say ? " Outlook: " + look.say : ""}`);
 
     // ---- readings that start late in the window: say so in the empty part, so it looks meant
     let first = n;
@@ -353,7 +445,7 @@ export function createChart(host) {
       }
     }
 
-    if (hover >= 0) showAt(Math.min(hover, n - 1));
+    if (hover >= 0) showAt(Math.min(hover, geo.last));
   }
 
   function hideTip() {
@@ -364,9 +456,10 @@ export function createChart(host) {
 
   function showAt(i) {
     if (!geo || !model) return;
-    const { x, y, m } = geo;
-    hover = clamp(i, 0, geo.n - 1);
+    const { x, y, m, look } = geo;
+    hover = clamp(i, 0, geo.last);
     const xx = x(hover);
+    const ahead = !!look && hover > look.from;          // past the newest reading: the outlook answers here
     gCross.setAttribute("visibility", "visible");
     const line = gCross.firstChild;
     line.setAttribute("x1", xx); line.setAttribute("x2", xx);
@@ -378,11 +471,24 @@ export function createChart(host) {
       if (isNum(v)) { dot.setAttribute("cx", xx); dot.setAttribute("cy", y(v)); dot.setAttribute("visibility", "inherit"); }
       else dot.setAttribute("visibility", "hidden");
     });
+    if (look) {
+      const dot = dots[dots.length - 1];
+      if (ahead) { dot.setAttribute("cx", xx); dot.setAttribute("cy", y(look.at(hover))); dot.setAttribute("visibility", "inherit"); }
+      else dot.setAttribute("visibility", "hidden");
+    }
 
     // tooltip: value first (strong), name second, a short stroke as the key
     clear(tip);
-    tip.append(h("p", { class: "tip-time", text: tipTime(model.t[hover], model.range) }));
-    let any = false;
+    if (ahead) {
+      // a day ahead is said as a day: an hour would promise more than a forecast knows
+      const ts = model.t[geo.n - 1] + (hover - (geo.n - 1)) * model.step;
+      tip.append(h("p", { class: "tip-time", text: `${weekday(ts)}, ${dateShort(ts)}` }),
+        h("p", { class: "tip-row" },
+          h("i", { class: "tip-key is-dashed c-" + look.se.color }),
+          h("b", { class: "tip-val", text: "about " + model.unit.full(look.at(hover)) }),
+          h("span", { class: "tip-name", text: look.label })));
+    } else tip.append(h("p", { class: "tip-time", text: tipTime(model.t[hover], model.range) }));
+    let any = ahead;
     for (const se of model._shown) {
       const v = se.values[hover];
       if (!isNum(v)) continue;
@@ -405,7 +511,7 @@ export function createChart(host) {
     if (!geo) return -1;
     const r = svg.getBoundingClientRect();
     const px = e.clientX - r.left;
-    return Math.round(((px - geo.m.l) / geo.pw) * (geo.n - 1));
+    return Math.round(((px - geo.m.l) / geo.pw) * geo.places);
   }
 
   plot.addEventListener("pointermove", (e) => {
@@ -428,7 +534,7 @@ export function createChart(host) {
   plot.addEventListener("keydown", (e) => {
     if (!geo) return;
     const stepBig = Math.max(1, Math.round(geo.n / 12));
-    if (e.key === "ArrowLeft") { showAt((hover < 0 ? geo.n : hover) - (e.shiftKey ? stepBig : 1)); e.preventDefault(); }
+    if (e.key === "ArrowLeft") { showAt((hover < 0 ? geo.n : hover) - (e.shiftKey ? stepBig : 1)); e.preventDefault(); }   // from "now", never from the outlook
     else if (e.key === "ArrowRight") { showAt((hover < 0 ? -1 : hover) + (e.shiftKey ? stepBig : 1)); e.preventDefault(); }
     else if (e.key === "Home") { showAt(0); e.preventDefault(); }
     else if (e.key === "End") { showAt(geo.n - 1); e.preventDefault(); }
@@ -461,8 +567,11 @@ export function createChart(host) {
     }
     const table = h("table", { class: "chart-table" }, h("thead", null, head), body);
     const refs = (model.thresholds || []).map((th) => th.label).join(" · ");
+    // what comes after the newest row: the dashed line of the chart, in words
+    if (model.outlook?.say) tableWrap.append(h("p", { class: "chart-table-note chart-table-outlook", text: "Outlook: " + model.outlook.say }));
     tableWrap.append(table);
     if (refs) tableWrap.append(h("p", { class: "chart-table-note", text: "Lines Nadi watches: " + refs + "." }));
+
     if (group > 1) tableWrap.append(h("p", { class: "chart-table-note", text: `Each row averages ${group} readings.` }));
   }
 
@@ -485,7 +594,7 @@ export function createChart(host) {
       tableWrap.hidden = !on;
       if (on) drawTable(); else { hideTip(); draw(); }
     },
-    destroy() { ro.disconnect(); clearTimeout(touchHideTimer); },
+    destroy() { ro.disconnect(); clearTimeout(touchHideTimer); clearTimeout(drawTimer); cancelAnimationFrame(drawRaf); },
   };
 }
 

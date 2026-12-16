@@ -3,6 +3,8 @@
 In memory: a ring of the 2-second samples of the last hour (serves `live` and `1h`).
 On disk (SQLite, WAL, in the data folder): one row per minute kept 90 days,
 the newest 2000 events, and a small key/value table for Nadi's own state.
+Two small tables for the outlook and the record: the gaps in the watching
+(`outages`) and the battery's health once a day (`battery_day`).
 """
 
 import collections
@@ -115,8 +117,17 @@ class Store:
                 "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, "
                 "ts REAL NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL, "
                 "title TEXT NOT NULL, detail TEXT NOT NULL)")
+            have = [row[1] for row in self.db.execute("PRAGMA table_info(events)")]
+            if "link" not in have:                       # added in 1.1: older history files gain it here
+                self.db.execute("ALTER TABLE events ADD COLUMN link TEXT")
             self.db.execute("CREATE INDEX IF NOT EXISTS events_ts ON events (ts)")
             self.db.execute("CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            # Added in 1.1. An outage is known by its start, so noting the same one twice keeps one row.
+            self.db.execute("CREATE TABLE IF NOT EXISTS outages (start_ts REAL PRIMARY KEY, "
+                            "end_ts REAL NOT NULL, kind TEXT NOT NULL)")
+            self.db.execute("CREATE INDEX IF NOT EXISTS outages_end ON outages (end_ts)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS battery_day (day INTEGER PRIMARY KEY, "
+                            "health_pct REAL NOT NULL, cycles INTEGER, n INTEGER NOT NULL)")
             self.db.commit()
 
     def close(self):
@@ -145,10 +156,10 @@ class Store:
             self.db.commit()
 
     # ---- events
-    def add_event(self, ts, level, kind, title, detail):
+    def add_event(self, ts, level, kind, title, detail, link=None):
         with self.lock:
-            self.db.execute("INSERT INTO events (ts, level, kind, title, detail) VALUES (?, ?, ?, ?, ?)",
-                            (float(ts), level, kind, title, detail))
+            self.db.execute("INSERT INTO events (ts, level, kind, title, detail, link) VALUES (?, ?, ?, ?, ?, ?)",
+                            (float(ts), level, kind, title, detail, link))
             self.db.execute(
                 "DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY ts DESC, id DESC LIMIT ?)",
                 (KEEP_EVENTS,))
@@ -157,9 +168,10 @@ class Store:
     def recent_events(self, limit=40):
         with self.lock:
             rows = self.db.execute(
-                "SELECT ts, level, kind, title, detail FROM events ORDER BY ts DESC, id DESC LIMIT ?",
+                "SELECT ts, level, kind, title, detail, link FROM events ORDER BY ts DESC, id DESC LIMIT ?",
                 (limit,)).fetchall()
-        return [{"ts": r[0], "level": r[1], "kind": r[2], "title": r[3], "detail": r[4]} for r in rows]
+        return [{"ts": r[0], "level": r[1], "kind": r[2], "title": r[3], "detail": r[4], "link": r[5]}
+                for r in rows]
 
     def event_count(self):
         with self.lock:
@@ -183,8 +195,10 @@ class Store:
             self.db.commit()
 
     def prune(self, now):
+        """Drop what is older than the history is kept: minute rows, and the outages with them."""
         with self.lock:
             self.db.execute("DELETE FROM minute WHERE ts < ?", (int(now - KEEP_MINUTES_S),))
+            self.db.execute("DELETE FROM outages WHERE end_ts < ?", (now - KEEP_MINUTES_S,))
             self.db.commit()
 
     def minute_rows(self, start, end):
@@ -220,6 +234,81 @@ class Store:
                 v = row[base + k]
                 if v is not None and (buckets.maxes[i][k] is None or v > buckets.maxes[i][k]):
                     buckets.maxes[i][k] = v
+
+    # ---- what the outlook and the record read (forecast.py, uptime.py)
+    def first_minute(self):
+        """The time of the oldest minute row, or None when there is none."""
+        with self.lock:
+            return self.db.execute("SELECT MIN(ts) FROM minute").fetchone()[0]
+
+    def disk_days(self, now, days):
+        """The main disk's fill, one row for each 24 hours counted back from `now`, oldest first:
+        (readings, first ts, last ts, mean ts, mean disk_pct). Grouped in SQL: a month of
+        minute rows never comes into Python."""
+        now = int(now)
+        with self.lock:
+            return self.db.execute(
+                "SELECT COUNT(*), MIN(ts), MAX(ts), AVG(ts), AVG(disk_pct) FROM minute "
+                "WHERE ts > ? AND ts <= ? AND disk_pct IS NOT NULL GROUP BY (? - ts) / 86400 ORDER BY 2",
+                (now - int(days) * 86400, now, now)).fetchall()
+
+    def note_battery(self, day, health_pct, cycles):
+        """One reading of the battery's health for `day`. The day keeps one row: the mean of
+        its readings (one reading alone can wobble) and the newest cycle count."""
+        with self.lock:
+            self.db.execute(
+                "INSERT INTO battery_day (day, health_pct, cycles, n) VALUES (?, ?, ?, 1) "
+                "ON CONFLICT(day) DO UPDATE SET "
+                "health_pct = (health_pct * n + excluded.health_pct) / (n + 1), "
+                "cycles = COALESCE(excluded.cycles, cycles), n = n + 1",
+                (int(day), float(health_pct), cycles))
+            self.db.commit()
+
+    def battery_days(self, start, end):
+        """The battery's days with start <= day <= end, oldest first: (day, health_pct, cycles, readings)."""
+        with self.lock:
+            return self.db.execute(
+                "SELECT day, health_pct, cycles, n FROM battery_day WHERE day >= ? AND day <= ? ORDER BY day",
+                (int(start), int(end))).fetchall()
+
+    def minute_gaps(self, min_s, until):
+        """Where the minute rows up to `until` have a hole: (the row before, the row after) for
+        every two neighbours at least `min_s` apart. Found in SQL, so only the holes come back."""
+        with self.lock:
+            return self.db.execute(
+                "SELECT prev, ts FROM (SELECT ts, LAG(ts) OVER (ORDER BY ts) AS prev FROM minute WHERE ts <= ?) "
+                "WHERE ts - prev >= ?", (int(until), int(min_s))).fetchall()
+
+    def event_times(self, kind):
+        """When the journal's entries of one kind happened, oldest first."""
+        with self.lock:
+            return [r[0] for r in self.db.execute("SELECT ts FROM events WHERE kind = ? ORDER BY ts", (kind,))]
+
+    def add_outages(self, rows, state=None):
+        """Save outages, each (start, end, kind). `state` is a (key, value) for the state table,
+        saved in the same step, so "these were found" and "the search is done" go together."""
+        with self.lock:
+            try:
+                self.db.executemany("INSERT OR REPLACE INTO outages (start_ts, end_ts, kind) VALUES (?, ?, ?)",
+                                    [(float(a), float(b), kind) for a, b, kind in rows])
+                if state is not None:
+                    self.db.execute("INSERT OR REPLACE INTO state (key, value) VALUES (?, ?)",
+                                    (state[0], json.dumps(state[1])))
+                self.db.commit()
+            except Exception:
+                self.db.rollback()
+                raise
+
+    def outages(self, start, end, newest=None):
+        """Outages that touch the time from `start` to `end`, as (start, end, kind), oldest first.
+        With `newest`, only that many, the newest first."""
+        sql = "SELECT start_ts, end_ts, kind FROM outages WHERE end_ts > ? AND start_ts < ? ORDER BY start_ts"
+        args = [start, end]
+        if newest is not None:
+            sql += " DESC LIMIT ?"
+            args.append(int(newest))
+        with self.lock:
+            return self.db.execute(sql, args).fetchall()
 
 
 def open_store(path):

@@ -1,0 +1,127 @@
+/* Nadi: the outlook and the record. Where the disk and the battery are heading, and the 30 day strip
+   of when the server was awake. Uses the tokens of app.css and motion.css; no colour of its own. */
+
+/* ------------------------------------------------------------------ the record (home page) */
+
+/* after the journal: first what happened, then how it adds up */
+#sec-record { order: 4; }
+
+.record { padding: 16px 16px 6px; }
+
+/* the figure, then the words that make it a sentence: the same pair as a tile */
+.rec-fig { display: flex; align-items: baseline; gap: 3px; font-variant-numeric: tabular-nums; }
+.rec-num { font-weight: 600; font-size: 38px; line-height: 1; letter-spacing: -.03em; }
+.rec-unit { font-weight: 550; font-size: 19px; color: var(--ink-2); }
+.rec-say { margin-top: 7px; font-size: 15.5px; line-height: 1.4; font-weight: 550; }
+.rec-fig[hidden] + .rec-say { margin-top: 0; }
+.rec-since { margin-top: 1px; font-size: 14px; line-height: 1.4; color: var(--ink-2); }
+
+/* the strip: thirty places, one a day, today at the right. A day stands on the line; a day before
+   the record began is not there at all. */
+.rec-days { margin-top: 12px; }
+.rec-strip {
+  position: relative; display: grid; grid-template-columns: repeat(30, minmax(0, 1fr)); align-items: end;
+  min-height: 56px;
+}
+.rec-strip::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 7px; height: 1px; background: var(--line-2);
+}
+/* a day is a place to tap: the whole height of the strip, no gap to its neighbours */
+.rec-day {
+  grid-row: 1; display: flex; align-items: flex-end; justify-content: center;
+  height: 56px; padding: 8px 0; border-radius: 6px; touch-action: manipulation;
+}
+.rec-mark {
+  position: relative; display: block; overflow: hidden; width: calc(100% - 2px); max-width: 11px; height: 40px;
+  border-radius: 3px; background: color-mix(in srgb, var(--s1) 26%, transparent);
+  transform-origin: 50% 100%; transition: background-color var(--t-quick) var(--ease-out);
+}
+/* lost time rises from the line; the height is its share of the day */
+.rec-off, .rec-blind { position: absolute; left: 0; right: 0; bottom: 0; display: block; }
+/* a sliver of the card between two parts of a day, so they read as two things */
+.rec-off, .rec-blind { box-shadow: 0 -1.5px 0 var(--card); }
+.rec-off { background: var(--watch-fill); }
+/* up, but nobody watching: said more faintly than an outage, because it is not one */
+.rec-blind { background: color-mix(in srgb, var(--ink-3) 46%, transparent); }
+@media (hover: hover) { .rec-day:hover .rec-mark { background: color-mix(in srgb, var(--s1) 46%, transparent); } }
+/* the focus ring hugs the mark, not the tall place around it */
+.rec-day:focus-visible { outline: none; }
+.rec-day:focus-visible .rec-mark { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
+.rec-day:focus-visible .rec-mark, .rec-day[aria-expanded="true"] .rec-mark { background: color-mix(in srgb, var(--s1) 46%, transparent); }
+.rec-day:active .rec-mark { background: color-mix(in srgb, var(--s1) 56%, transparent); }
+
+/* a young record: its empty part says when it began */
+.rec-begin {
+  grid-row: 1; align-self: end; margin-bottom: 14px; padding-right: 10px; pointer-events: none;
+  font: italic 400 14px/1.35 var(--font-serif); color: var(--ink-2); text-wrap: balance;
+}
+
+.rec-axis {
+  display: grid; grid-template-columns: repeat(30, minmax(0, 1fr)); margin-top: -3px;
+  font-size: 12.5px; line-height: 1.2; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.rec-axis-from { grid-row: 1; }
+.rec-axis-to { grid-row: 1; grid-column: 21 / -1; text-align: right; }
+
+/* the days arrive one after another, oldest first, the first time the strip is seen */
+.rec-strip.is-waiting .rec-mark { opacity: 0; }
+.rec-strip.is-arriving .rec-mark {
+  animation: rec-day-in var(--t-base) var(--ease-out) backwards;
+  animation-delay: calc(var(--i, 0) * var(--stagger));
+}
+@keyframes rec-day-in { from { opacity: 0; transform: scaleY(.35); } }
+
+/* the gaps, as a plain list */
+.rec-outages { margin-top: 14px; padding: 14px 0 8px; border-top: 1px solid var(--line); }
+.rec-h { margin-bottom: 4px; }
+.rec-out {
+  display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; grid-template-areas: "dot title long" "dot when when";
+  column-gap: 11px; align-items: baseline; padding: 9px 0;
+}
+.rec-out + .rec-out { border-top: 1px solid var(--line); }
+.rec-out-dot {
+  grid-area: dot; align-self: start; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
+  font-size: 16px; color: var(--watch); background: color-mix(in srgb, var(--watch) 10%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--watch) 55%, var(--line-2));
+}
+.rec-out[data-kind="blind"] .rec-out-dot { color: var(--ink-2); background: var(--bg); border-color: var(--line-2); }
+.rec-out-title { grid-area: title; font-weight: 600; font-size: 15px; line-height: 1.35; }
+.rec-out-long { grid-area: long; font-weight: 600; font-size: 15px; line-height: 1.35; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rec-out-when { grid-area: when; margin-top: 1px; font-size: 13.5px; line-height: 1.4; color: var(--ink-2); }
+.rec-out[data-kind="blind"] .rec-out-title, .rec-out[data-kind="blind"] .rec-out-long { font-weight: 500; }
+.rec-more { margin-top: 0; }
+.rec-none { padding: 2px 0 8px; font: italic 400 16px/1.4 var(--font-serif); color: var(--ink-2); }
+.rec-zone { padding: 2px 0 8px; font-size: 13.5px; line-height: 1.4; color: var(--ink-2); }
+.rec-more + .rec-zone { padding-top: 0; }
+
+/* ------------------------------------------------------------------ the outlook (detail views) */
+
+/* one sentence on where a reading is heading. Quiet while the day is far off; when it is near it
+   takes the level's colour, with the level's icon and word beside it (never colour alone). */
+.outlook {
+  margin-bottom: 18px; padding: 13px 16px 14px; border-radius: 16px;
+  background: var(--wash); border: 1px solid transparent;
+}
+.outlook[data-level="watch"], .outlook[data-level="warn"], .outlook[data-level="crit"] {
+  background: color-mix(in srgb, var(--lv) 10%, var(--sheet)); border-color: color-mix(in srgb, var(--lv) 45%, var(--line));
+}
+.outlook-head { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; }
+.outlook-icon { display: inline-flex; font-size: 17px; color: var(--ink-2); }
+.outlook[data-level="watch"] .outlook-word, .outlook[data-level="warn"] .outlook-word, .outlook[data-level="crit"] .outlook-word { color: var(--lv); }
+.outlook-lead { font-size: 16px; line-height: 1.42; font-weight: 550; text-wrap: pretty; }
+.outlook-more { margin-top: 4px; font-size: 13.5px; line-height: 1.45; color: var(--ink-2); }
+/* inside a block (the battery's wear) it follows the meter instead of leading the view */
+.mrow + .outlook { margin: 14px 0 0; }
+.outlook + .facts { margin-top: 16px; }
+
+/* the same outlook on the chart: the line carried on in dashes past "now" */
+.chart-ahead { fill: var(--wash); }
+.chart-outlook { stroke-width: 2; stroke-dasharray: 1.5 5.5; opacity: .9; }
+.chart-nowdot { fill: var(--c); stroke: var(--sheet); stroke-width: 2; }
+.chart-outlook-ring { fill: var(--sheet); stroke: var(--c); stroke-width: 1.8; }
+.chart-outlook-end.is-in { animation: fade-in var(--t-base) var(--ease-out); }
+.chart-crossdot.is-outlook { fill: var(--sheet); stroke: var(--c); }
+.legend-key.is-dashed, .tip-key.is-dashed {
+  height: 2.5px; border-radius: 0; background: linear-gradient(to right, var(--c) 0 4px, transparent 4px 7.5px, var(--c) 7.5px 11.5px, transparent 11.5px 15px);
+}
+.chart-table-outlook { border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--ink); }

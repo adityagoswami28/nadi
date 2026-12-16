@@ -12,11 +12,12 @@ Scenarios:
     busy        working hard and warm
     hot         the CPU has been hot for a few minutes
     on-battery  the charger stopped giving power
-    trouble     a closed way in, a stopped service, a nearly full disk, a failed job
+    trouble     a closed way in, a stopped service, a nearly full disk, a failed job,
+                a shared folder whose drive is not connected
     sparse      many readings are null (sensors that do not answer)
     bare        a machine unlike a laptop: no battery, no fans, a network cable
                 instead of Wi-Fi, no Tailscale, a CPU without fast and thrifty
-                cores, and nothing set up to watch (no services, doors or jobs)
+                cores, and nothing set up to watch (no services, doors, jobs or shared folders)
 
 Demos (API.md "Demos"): calm, hot and on-battery have two running, a service and one started
 in a terminal; trouble has three, one of them a service that was stopped; busy has one with a
@@ -349,6 +350,8 @@ def _issues(scenario: str, now: float, s: dict, since: float, battery: dict) -> 
             "Photo library is not running.")
         add("disk.main", "warn", "Main disk is nearly full", f"{disk['pct']:.0f}% used, {left} left", now - 86400 * 2.2,
             f"The main disk has only {left} left.")
+        add("share.photo-drive", "warn", "Photo drive cannot be opened", "The drive is not connected to the server", now - 5400,
+            "Photo drive, a network folder, cannot be opened.")
         add("job.offsite-copy", "watch", "Off-site copy failed", f"Its last run, {_dur(now - failed)} ago, did not finish well",
             failed, "Off-site copy did not finish well on its last run.")
         add("update.reboot", "watch", "A restart is needed to finish updates",
@@ -375,6 +378,8 @@ _NEXT = {
                               "It stays down until someone starts it.", False),
     "disk.main": ("At this rate the disk is full in about 6 days. Nothing frees space by itself.", False),
     "disk.forecast": ("Nothing frees space by itself. A full disk stops programs from saving their work.", False),
+    "share.photo-drive": ("This clears once the drive is connected and mounted on the server again. "
+                          "Nadi cannot tell whether that happens by itself.", None),
     "job.offsite-copy": ("It runs again in about {run}. If that run goes well, this clears by itself.", True),
     "update.reboot": ("Nothing changes until the server is restarted. "
                       "Until then it runs on as before, without those updates.", False),
@@ -670,6 +675,7 @@ def _events(scenario: str, now: float, since: float) -> list[dict]:
     if scenario == "trouble":
         add(now - 1260, "crit", "door", "Cockpit is closed", "Nothing is listening on port 9090.")
         add(now - 2520, "warn", "service", "Photo library stopped", "It crashed or could not start.")
+        add(now - 5400, "warn", "share", "Photo drive cannot be opened", "The drive is not connected to the server.")
         add(now - 30000, "watch", "update", "A restart is needed to finish updates",
             "Some updates only take effect after a restart.")
         disk = _main_disk(now, scenario)
@@ -782,6 +788,16 @@ def _doors(trouble: bool) -> list[dict]:
     ]
 
 
+def _shares(scenario: str) -> list[dict]:
+    """One shared folder: ready, its drive missing in "trouble", not looked at yet in "sparse", none in "bare"."""
+    if scenario == "bare":
+        return []
+    ok, detail = {"trouble": (False, "The drive is not connected to the server"), "sparse": (None, None)}.get(scenario, (True, "Ready"))
+    return [{"key": "photo-drive", "label": "Photo drive", "what": "8 TB of photos, read-only", "ok": ok, "detail": detail,
+             "user": "sam", "share": "Photos", "host": "homeserver.example.ts.net", "address": "100.101.102.103",
+             "links": {"computer": "smb://sam@homeserver.example.ts.net/Photos", "phone": "smb://100.101.102.103"}}]
+
+
 def _jobs(now: float, trouble: bool) -> list[dict]:
     def job(key, label, what, hour, minute, took, scope="system", ok=True):
         return {"key": key, "label": label, "what": what, "scope": scope,
@@ -856,6 +872,7 @@ def snapshot(now: float | None = None) -> dict:
         },
         "services": _services(now, trouble),
         "doors": _doors(trouble),
+        "shares": _shares(scenario),
         "jobs": _jobs(now, trouble),
         "updates": {"pending": 14, "security": 3, "reboot_required": True, "last_run_ts": _last_clock(now, 6, 49)}
         if trouble else {"pending": 0, "security": 0, "reboot_required": False, "last_run_ts": _last_clock(now, 6, 49)},

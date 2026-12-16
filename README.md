@@ -18,6 +18,7 @@ One page that answers "is my server all right?" at a glance, on a phone.
 - **A record.** The last 30 days, one mark for each day, with the share of the time the server was up. Gaps of 3 minutes or more are listed with their times. The record tells a server that was off from a server that was up while Nadi was not watching.
 - **Services.** The systemd units and health addresses you asked it to watch.
 - **Doors.** The ways into the server, such as SSH, and whether each one is open.
+- **Shares.** The network folders (Samba shares) you named, whether each one can be opened, and a link that opens it on the device you hold. Only there when the settings file lists some.
 - **Jobs and updates.** Your scheduled jobs: when each last ran, whether it worked, when it runs next. Pending updates, and whether a restart is waiting.
 - **A journal.** What happened and when: a start, a service that went down and came back, a switch to battery power.
 - **Programs.** The busiest ones by CPU or memory. Names only, never command lines.
@@ -204,13 +205,14 @@ A browser runs a service worker only on https, so this address is the one where 
 
 ## Settings
 
-All settings live in one TOML file. The service reads the file named in `NADI_CONFIG`, which the unit sets to `~/nadi/nadi.toml`. With no file, Nadi runs on its defaults: `127.0.0.1` only, port 10800, an SSH door, no services and no jobs. A file with a mistake in it stops Nadi with a message that names the problem. It never guesses.
+All settings live in one TOML file. The service reads the file named in `NADI_CONFIG`, which the unit sets to `~/nadi/nadi.toml`. With no file, Nadi runs on its defaults: `127.0.0.1` only, port 10800, an SSH door, no services, no shares and no jobs. A file with a mistake in it stops Nadi with a message that names the problem. It never guesses.
 
 | Table | What it holds |
 |---|---|
 | `[server]` | `name` shown on the page, `bind` (the exact addresses to listen on), `port`, `hosts` (extra names the browser may use) |
 | `[[services]]` | One block for each service to watch: a systemd unit (user or system), or an http health address |
 | `[[doors]]` | One block for each way into the server: a listening TCP port, Tailscale, or the home network |
+| `[[shares]]` | Optional. One block for each network folder (Samba share) the page can open: its name, the server's name or address, and the login name. Never a password |
 | `[[jobs]]` | One block for each systemd timer to watch, with an optional "complain if older than" |
 | `[folders]` | Where to look for the biggest folders, and how often |
 | `[ping]` | The address to ping to see whether the internet answers |
@@ -261,7 +263,7 @@ With `[actions]` in the settings file the page can gain two buttons. `[actions.a
 
 What it does not protect against:
 
-- **Anyone who can reach a listed address can read everything on the page**: the host name, the names of programs, users and services, network names and addresses, and the devices in your tailnet. There are no accounts and no partial views for reading. Do not list an address that people you do not trust can reach, and do not put Nadi behind a public reverse proxy, a forwarded router port or Tailscale Funnel.
+- **Anyone who can reach a listed address can read everything on the page**: the host name, the names of programs, users and services, network names and addresses, the shares you listed with their login names, and the devices in your tailnet. There are no accounts and no partial views for reading. Do not list an address that people you do not trust can reach, and do not put Nadi behind a public reverse proxy, a forwarded router port or Tailscale Funnel.
 - **The plain http address is not encrypted by Nadi.** On Tailscale or another VPN the tunnel does the encrypting. On an ordinary home network address, others on that network could read the traffic. The https address exists only through Tailscale Serve.
 - **Any program on the server can reach Nadi at `127.0.0.1` and read the page.** It cannot press a button unless it runs as root. A program that runs as your own user cannot press one either, but it could start the same agent and stop the same demos without Nadi.
 - **Something else in front of Nadi breaks the check.** Nadi trusts the login header because Serve writes it. A raw Tailscale forwarder (`tailscale serve --tcp`) or another proxy that runs as root and passes headers along would let anyone who reaches it write the header. A second app served at a path on Nadi's own https name and port counts as Nadi's page to a browser. The deploy looks for both and fails when it finds one.
@@ -347,6 +349,7 @@ To change what the backend sends, change [API.md](API.md) first, then the code.
 - **`ping` must work for an ordinary user.** Where it does not, the page reports the internet as unreachable.
 - **The page keeps its laptop shape.** With no battery, the battery tile stays and says "No battery found", and the drawing of the machine is a laptop on every machine.
 - **Drive temperature** is read for the first NVMe drive only.
+- **A share is not opened to test it.** Nadi sees that something listens on Samba's port and that the drive is mounted. It does not sign in, so a wrong share name or login shows up only when you open the folder.
 - **Doors do not know about the firewall.** Reading firewall rules needs root, and Nadi does not run as root.
 - **Containers are not listed**, for the same reason. A service with an http health address can be watched through that instead.
 - **No https of its own.** The https address comes from Tailscale Serve, which needs one sudo command on the server. Without it Nadi speaks plain http and is meant to sit inside a private network that already encrypts.

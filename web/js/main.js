@@ -14,6 +14,7 @@ import { initNotes, renderNotes, bindNote, issueModel, followNote } from "./note
 import { initActions } from "./actions.js";
 import { initOutlook, renderOutlook } from "./outlook.js";
 import { initDemos, renderDemos } from "./demos.js";
+import { initShares, renderShares } from "./shares.js";
 import { initOffline, lineWord, lineWords, noPulseWords, paintBanner, lift } from "./offline.js";
 
 const root = document.documentElement;
@@ -221,6 +222,7 @@ function renderConn() {
   dimmed = dim;
   holdBreath(dim);
   paintVerdictWord();
+  if (conn.hasData) renderShares();        // "Ready" becomes "Last heard: ready" while the line is down
   renderBanner();
 }
 
@@ -317,6 +319,7 @@ function init() {
   initActions();
   initOutlook();
   initDemos();
+  initShares();
   initOffline();
   wideScreen.addEventListener("change", arrange);
   let resizeRaf = 0;
@@ -335,6 +338,7 @@ function init() {
     renderSections(st);
     renderOutlook(st);
     renderDemos(st);
+    renderShares(st);
     renderNotes(st);
     renderSparks();
     renderDetail(st, true);

@@ -16,7 +16,8 @@ from helpers import FIXTURE_ROOT, WATCH, copy_root, make_watch, write
 
 Stat = collections.namedtuple("Stat", "f_blocks f_bfree f_bavail f_frsize")
 SNAPSHOT_KEYS = ["ts", "version", "host", "verdict", "cpu", "mem", "disks", "disk_io", "folders", "nvme",
-                 "battery", "temps", "net_io", "net", "services", "doors", "jobs", "updates", "procs", "events",
+                 "battery", "temps", "net_io", "net", "services", "doors", "shares", "jobs", "updates", "procs",
+                 "events",
                  "forecast", "uptime", "thresholds", "actions", "demos"]
 
 
@@ -43,7 +44,7 @@ class SnapshotTests(unittest.TestCase):
         app.tick(True)
         snap = json.loads(app.snapshot_json())
         self.assertEqual(list(snap), SNAPSHOT_KEYS)
-        self.assertEqual(snap["version"], "1.1.0")
+        self.assertEqual(snap["version"], "1.2.0")
         self.assertEqual(snap["host"]["name"], "homelab")
         self.assertEqual(snap["host"]["uptime_s"], 329787)
         self.assertEqual(snap["cpu"]["pct"], 25.0)
@@ -502,6 +503,116 @@ class DoorTests(unittest.TestCase):
         self.assertEqual(verdict["headline"], "In distress")
         self.assertEqual([i["key"] for i in verdict["issues"]][:4],
                          ["door.cockpit", "door.lan", "door.ssh", "door.tailscale"])
+
+
+class ShareTests(unittest.TestCase):
+    SHARE = {"key": "photo-drive", "label": "Photo drive", "what": "8 TB of photos, read-only", "share": "Family photos",
+             "host": "homeserver.example.ts.net", "address": "100.101.102.103", "user": "sam", "path": "/mnt/my photos"}
+    CLOSED = "Nothing is listening on port 445"
+    GONE = "The drive is not connected to the server"
+
+    def setUp(self):
+        self.root = copy_root(self)
+        self.put(open_port=True, drive=True)
+
+    def put(self, open_port=None, drive=None):
+        if open_port is not None:
+            line = "   0: 00000000:%s 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 900 1\n"
+            ports = ("0016", "2382", "01BD") if open_port else ("0016", "2382")        # 22, 9090 and Samba's 445
+            write(self.root, "/proc/net/tcp", "header\n" + "".join(line % p for p in ports))
+            write(self.root, "/proc/net/tcp6", "header\n")
+        if drive is not None:
+            write(self.root, "/proc/mounts", "/dev/nvme0n1p2 / ext4 rw 0 0\n"
+                  + ("/dev/sdb1 /mnt/my\\040photos fuseblk ro 0 0\n" if drive else ""))
+
+    def make(self, *shares):
+        app, _root = make_app(self, self.root)
+        watch = dict(app.watch, shares=config.check_watch({"shares": [dict(s) for s in shares]})["shares"])
+        app = app_module.App(app.settings, watch, app.store, Root(self.root))
+        app.net.ip_lookup = lambda name: "192.168.1.20"
+        app.disk.statvfs = lambda mount: Stat(f_blocks=1000, f_bfree=800, f_bavail=700, f_frsize=4096)
+        app.slow_ready.set()
+        app.tick(True)
+        return app
+
+    def state(self, app):
+        return [(s["ok"], s["detail"]) for s in app.snapshot()["shares"]]
+
+    def test_the_shape_before_and_after_the_first_look(self):
+        app = self.make(self.SHARE)
+        want = {"key": "photo-drive", "label": "Photo drive", "what": "8 TB of photos, read-only", "ok": None,
+                "detail": None, "user": "sam", "share": "Family photos", "host": "homeserver.example.ts.net",
+                "address": "100.101.102.103",
+                "links": {"computer": "smb://sam@homeserver.example.ts.net/Family%20photos",
+                          "phone": "smb://100.101.102.103"}}
+        self.assertEqual(json.loads(app.snapshot_json())["shares"], [want])
+        self.assertIsNone(app._task_doors())
+        self.assertEqual(json.loads(app.snapshot_json())["shares"], [dict(want, ok=True, detail="Ready")])
+
+    def test_what_can_be_missing(self):
+        bare = {k: self.SHARE[k] for k in ("label", "share", "host")}
+        shares = [self.SHARE, dict(bare, key="no-path"), dict(bare, key="other-port", port=1445)]
+        for open_port, drive, want in (
+                (True, True, [(True, "Ready"), (True, "Ready")]),
+                (True, False, [(False, self.GONE), (True, "Ready")]),
+                (False, True, [(False, self.CLOSED), (False, self.CLOSED)]),
+                (False, False, [(False, self.CLOSED), (False, self.CLOSED)])):
+            self.put(open_port, drive)
+            app = self.make(*shares)                                      # bad from the first look: shown at once
+            app._task_doors()
+            self.assertEqual(self.state(app), want + [(False, "Nothing is listening on port 1445")], (open_port, drive))
+
+    def test_what_cannot_be_read_is_not_known(self):
+        app = self.make(self.SHARE, dict(self.SHARE, key="no-path", path="/"))
+        os.remove(os.path.join(self.root, "proc/mounts"))
+        app._task_doors()
+        self.assertEqual(self.state(app), [(None, None)] * 2)
+        self.put(drive=True)
+        os.remove(os.path.join(self.root, "proc/net/tcp"))
+        os.remove(os.path.join(self.root, "proc/net/tcp6"))
+        app._task_doors()
+        self.assertEqual(self.state(app), [(None, None)] * 2)
+        self.put(drive=False)                                             # one half is known to be missing: enough
+        app._task_doors()
+        self.assertEqual(self.state(app)[0], (False, self.GONE))
+
+    def test_no_shares_means_nothing_is_read_for_them(self):
+        app = self.make()
+        real = app_module.collect.read_mount_points
+        self.addCleanup(setattr, app_module.collect, "read_mount_points", real)
+        app_module.collect.read_mount_points = lambda root: self.fail("nobody asked for the mounts")
+        app._task_doors()
+        self.assertEqual(app.snapshot()["shares"], [])
+
+    def test_one_bad_reading_is_looked_at_again_and_the_issue_comes_and_goes(self):
+        app = self.make(self.SHARE)
+
+        def look():
+            asked = app._task_doors()
+            app.tick(True)
+            found = [i for i in app.snapshot()["verdict"]["issues"] if i["key"].startswith("share.")]
+            return asked, self.state(app)[0], found
+
+        def logged():
+            return [(e["level"], e["title"], e["detail"]) for e in app.events if e["kind"] == "share"]
+
+        self.assertEqual(look(), (None, (True, "Ready"), []))
+        self.put(drive=False)
+        self.assertEqual(look(), (app_module.RECHECK_S, (True, "Ready"), []))      # a blip shows nothing
+        self.put(drive=True)
+        self.assertEqual(look(), (None, (True, "Ready"), []))
+        self.put(drive=False)
+        self.assertEqual(look(), (app_module.RECHECK_S, (True, "Ready"), []))
+        asked, state, found = look()                                               # still gone: believed
+        self.assertEqual((asked, state), (None, (False, self.GONE)))
+        self.assertEqual([(i["key"], i["level"], i["title"], i["detail"]) for i in found],
+                         [("share.photo-drive", "warn", "Photo drive cannot be opened", self.GONE)])
+        self.assertEqual(logged(), [("warn", "Photo drive cannot be opened", self.GONE + ".")])
+        self.put(drive=True)
+        self.assertEqual(look(), (None, (True, "Ready"), []))                      # good news needs no second look
+        self.assertEqual(sorted(logged()), [
+            ("good", "Photo drive can be opened again", "This network folder is ready again."),
+            ("warn", "Photo drive cannot be opened", self.GONE + ".")])
 
 
 class SecondLookTests(unittest.TestCase):

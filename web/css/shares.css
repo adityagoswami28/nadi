@@ -1,0 +1,47 @@
+/* Nadi: shared folders, each with one button that opens it on this device (web/js/shares.js).
+   Colours and timings come only from the tokens of app.css and motion.css. */
+
+/* on a phone it follows the ways in: one more way to reach what is on the server */
+#sec-shares { order: 2; }
+.share .pill { text-wrap: balance; }
+
+.share-do { margin-top: 12px; }
+.share-open {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; padding: 0 20px;
+  border-radius: 99px; background: var(--ink); color: var(--card);
+  font-weight: 650; font-size: 15px; line-height: 1.1;
+  transition: transform var(--t-quick) var(--ease-out);
+}
+.share-open:active { transform: scale(.97); }
+.share-open .ico { flex: none; font-size: 18px; }
+
+/* copying: the two faces lie on top of each other, so the width never changes with the word */
+button.share-open { display: inline-grid; }
+.share-face {
+  grid-area: 1 / 1; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap;
+  opacity: 0; transform: translateY(6px);
+  transition: opacity var(--t-quick) linear, transform var(--t-base) var(--ease-out);
+}
+.share-open[data-face="copy"] > [data-for="copy"], .share-open[data-face="copied"] > [data-for="copied"] { opacity: 1; transform: none; }
+/* the address itself is always there to read, and to copy by hand */
+.share-address { margin-bottom: 10px; font: 500 14px/1.4 var(--font-mono); overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+.share-fail { display: flex; gap: 7px; margin-top: 9px; font-size: 14px; line-height: 1.45; text-wrap: pretty; }
+.share-fail .ico { flex: none; margin-top: 1px; font-size: 17px; color: var(--warn); }
+
+/* the first time: closed until it is asked for */
+.share-help { margin: 4px 0 -8px; }
+.share-help summary {
+  display: flex; align-items: center; gap: 6px; width: fit-content; min-height: 44px; margin-left: -8px; padding: 0 8px; border-radius: var(--r-small); list-style: none; cursor: pointer;
+  font-weight: 650; font-size: 14px; line-height: 1.3; color: var(--accent-ink); -webkit-tap-highlight-color: transparent;
+}
+/* the ring stays inside, clear of the button above and the words below */
+.share-help summary:focus-visible { outline-offset: -4px; }
+.share-help summary::-webkit-details-marker { display: none; }
+.share-help summary .ico { flex: none; font-size: 15px; transform: rotate(90deg); transition: transform var(--t-base) var(--ease-out); }
+.share-help[open] summary .ico { transform: rotate(-90deg); }
+.share-steps { padding-bottom: 10px; font-size: 14px; line-height: 1.5; }
+.share-steps.is-arriving { animation: rise-in var(--t-base) var(--ease-out) both; }
+.share-steps ol { display: grid; gap: 6px; margin: 0; padding: 0 0 0 20px; list-style: decimal; }
+.share-steps li::marker { color: var(--ink-2); font-weight: 650; }
+.share-steps b { font-weight: 650; }
+.share-steps p { margin-top: 10px; color: var(--ink-2); }

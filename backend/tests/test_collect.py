@@ -282,6 +282,21 @@ Stat = namedtuple("Stat", "f_blocks f_bfree f_bavail f_frsize")
 
 
 class DiskTests(unittest.TestCase):
+    def test_mount_points_of_every_kind(self):
+        root = copy_root(self)
+        write(root, "/proc/mounts",
+              "/dev/sdb1 /mnt/my\\040photos fuseblk rw 0 0\n"
+              "//box/share /mnt/a\\011b\\134c\\043d cifs rw 0 0\n"
+              "systemd-1 /mnt/waiting autofs rw 0 0\n"                # waiting for its drive
+              "systemd-1 /mnt/there autofs rw 0 0\n/dev/sdc1 /mnt/there ext4 rw 0 0\n"
+              "broken line\n\n")
+        self.assertEqual(collect.read_mount_points(Root(root)),
+                         {"/mnt/my photos", "/mnt/a\tb\\c#d", "/mnt/there"})
+        write(root, "/proc/mounts", "")                         # there is always something mounted: not a reading
+        self.assertIsNone(collect.read_mount_points(Root(root)))
+        os.remove(os.path.join(root, "proc/mounts"))
+        self.assertIsNone(collect.read_mount_points(Root(root)))
+
     def test_mounts_keep_real_disks_only(self):
         text = Root(FIXTURE_ROOT).all_text("/proc/mounts")
         self.assertEqual(collect.parse_mounts(text), ["/", "/boot", "/boot/efi"])

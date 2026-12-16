@@ -56,6 +56,10 @@ const ICONS = {
   direct: `<g ${A}><path d="M4 12h16M14.6 6.6L20 12l-5.4 5.4"/></g>`,
   relay: `<g ${A}><path d="M3.6 16.6c2.6 0 3-9.2 6-9.2s2.8 9.2 5.4 9.2 2.6-4.6 5.4-4.6"/></g>`,
 
+  // --- shared folders (share is also a journal kind), and copying an address
+  share: `<g ${A}><path d="M3.6 17.8V7.2c0-.9.7-1.6 1.6-1.6h3.9l2.1 2.3h7.6c.9 0 1.6.7 1.6 1.6v8.3c0 .9-.7 1.6-1.6 1.6H5.2c-.9 0-1.6-.7-1.6-1.6z"/><path d="M3.8 11.4h16.4"/></g>`,
+  copy: `<g ${A}><rect x="8.8" y="8.6" width="11" height="11.6" rx="2.4"/><path d="M15.4 5.6c-.3-1-1-1.6-2.1-1.6H6.6c-1.4 0-2.4 1-2.4 2.4v7.2c0 1.1.6 1.9 1.6 2.2"/></g>`,
+
   // --- the note and the agent (agent is also a journal kind: a lens held over the pulse)
   agent: `<g ${A}><circle cx="10.7" cy="10.7" r="6.5"/><path d="M15.5 15.5l4.9 4.9"/><path d="M7.7 11c.9 0 .9-1.9 1.7-1.9s1 3.4 1.8 3.4.9-1.5 2.5-1.5"/></g>`,
   mend: `<g ${A}><path d="M12 20.4v-8"/><path d="M12 15c-3.6.2-5.9-1.6-6.5-5.1 3.6-.4 5.9 1.4 6.5 5.1z"/><path d="M12 12.4c0-3.9 2.2-6.3 6.5-6.9.2 4.3-2 6.7-6.5 6.9z"/></g>`,
@@ -90,6 +94,10 @@ const ART = {
   calendar: `<path class="art-dab" d="M12.400 22.600h23.800v13.800c0 1.400-1 2.400-2.400 2.400H14.800c-1.400 0-2.400-1-2.400-2.400z"/>
     <g ${ART_A}><path d="M12.800 11.800h22.400c1.900 0 3.200 1.300 3.200 3.200v21.400c0 1.900-1.300 3.200-3.200 3.200H12.800c-1.900 0-3.200-1.300-3.200-3.200V15c0-1.900 1.300-3.200 3.200-3.200z"/><path d="M9.600 19.800c9.400-.5 19.200-.5 28.800 0"/><path d="M17.200 8.400v6M30.800 8.400v6"/>
     <path d="M16 26.400h.1M21.400 26.400h.1M26.800 26.400h.1M32.200 26.400h.1M16 33h.1M21.400 33h.1"/><circle cx="27.400" cy="33" r="2.600"/></g>`,
+  // shared folders: an open folder with a picture looking out of it
+  folder: `<path class="art-dab" d="M11.6 22.4h29.8l-4.6 16.2H7.8z"/>
+    <g ${ART_A}><path d="M7.6 38.2V12.8c0-1.4 1-2.4 2.4-2.4h7.4l3.6 4h2.4"/><path d="M7.8 38.6l4.4-14.8c.3-.9 1-1.4 1.9-1.4h26c1.2 0 1.9 1 1.6 2.1l-3.9 12.8c-.3.9-1 1.4-1.9 1.4H8.4"/>
+    <path d="M22.4 22.2V9.8c0-1 .7-1.7 1.7-1.7h11.2c1 0 1.7.7 1.7 1.7v12.4"/><path d="M25.2 18.6l3-3.8 2.2 2.4 1.5-1.5 2.3 2.9"/></g><circle cx="32.4" cy="12" r="1" fill="currentColor"/>`,
   // demos: a paper boat, folded for the occasion and left afloat
   boat: `<path class="art-dab" d="M16.400 25.800L24 11.800l7.600 14z"/>
     <g ${ART_A}><path d="M5.600 25.800c12.200.5 24.600.5 36.800 0l-7.400 9.800H13z"/><path d="M15.400 26L24 10.400 32.600 26"/><path d="M24 10.400V26"/>

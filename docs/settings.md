@@ -14,11 +14,11 @@ Reading TOML needs Python 3.11 or newer, on the server and on the computer you d
 
 ## What happens when something is missing or wrong
 
-- **No file** (or `NADI_CONFIG` not set): Nadi starts with the built-in defaults. It listens on `127.0.0.1` only, port 10800, and watches one door, SSH on port 22. No services, no jobs.
+- **No file** (or `NADI_CONFIG` not set): Nadi starts with the built-in defaults. It listens on `127.0.0.1` only, port 10800, and watches one door, SSH on port 22. No services, no shares, no jobs.
 - **A table left out of the file**: that table takes its default. A file with only `[server]` still watches the SSH door.
 - **A file with a mistake** (not valid TOML, an unknown table or key, an address that is not an address): Nadi does not start, and the log names the file and the problem. This is on purpose. A typo should never quietly turn into "watch nothing" or "listen somewhere else". `deploy.sh` runs the same checks on your computer first, so a file the server would refuse is normally caught before it is sent. On the server, the message is in the log: `./deploy.sh logs`, or `journalctl --user -u nadi`.
 
-To watch nothing in a list, write it as empty: `services = []`, `doors = []` or `jobs = []`.
+To watch nothing in a list, write it as empty: `services = []`, `doors = []`, `shares = []` or `jobs = []`.
 
 ## `[server]`
 
@@ -108,6 +108,42 @@ check = "lan"
 A `port` door reads the kernel's list of listening ports. It does not make a test connection, and it cannot see firewall rules: "open" means something is listening, not that the firewall lets it through.
 
 Default: one door, SSH on port 22.
+
+## `[[shares]]`
+
+One block for each network folder (Samba share) of the server. The page shows whether the folder can be opened and has a link that opens it on the device you hold. A share that is not ready raises the verdict to "Needs a look". Nadi does not set Samba up.
+
+| Key | Type | Needed | What it does |
+|---|---|---|---|
+| `key` | text | yes | A short name, unique in the list. |
+| `label` | text | yes | The name shown on the page. |
+| `what` | text | no | One line under the label. |
+| `share` | text | yes | The share's name in Samba's settings. Letters, digits, spaces and `.` `_` `-`, up to 80 characters. |
+| `host` | text | yes | The server's name on its own, as a computer reaches it. |
+| `address` | IPv4 address, in quotes | no | What a phone uses instead of `host`. Set it when a phone cannot find the name. |
+| `user` | text | no | The login name to fill in on a computer. Letters, digits and `.` `_` `-`. |
+| `path` | text | no | The folder on the server where the drive is mounted, such as `/mnt/photos`. While nothing is mounted there, the share counts as not ready. |
+| `port` | number | no | The TCP port Samba listens on. Default 445. Any other port is also put in the links. |
+
+```toml
+[[shares]]
+key = "photo-drive"
+label = "Photo drive"
+what = "8 TB of photos, read-only"
+share = "Photos"
+host = "homeserver.example.ts.net"
+address = "100.101.102.103"
+user = "sam"
+path = "/mnt/photos"
+```
+
+**There is no key for a password**, and Nadi refuses to start when it finds one. The links end up on a page without a login, so everyone who can read the page can read what is in them. The device asks for the password itself.
+
+A computer gets the link `smb://sam@homeserver.example.ts.net/Photos`. A phone gets `smb://100.101.102.103`, and the Files app then lists the shares.
+
+Nadi looks for a listening port and for the mounted drive, both in lists the kernel keeps. It does not sign in, so it cannot tell whether the share's name or the login is right. `path` must be the mount point itself, not a folder inside it. A drive that systemd mounts on first use (`x-systemd.automount`) counts as not connected until it is mounted, so leave `path` out for such a drive.
+
+Default: no shares. The page then has no such section, and nothing is checked.
 
 ## `[[jobs]]`
 

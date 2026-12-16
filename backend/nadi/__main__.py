@@ -48,8 +48,8 @@ def main():
 
     log("Nadi %s starting (web folder %s, data folder %s)" % (VERSION, settings.web, settings.data))
     log("using %s" % settings.source)
-    log("watching %d services, %d doors and %d jobs"
-        % (len(watch["services"]), len(watch["doors"]), len(watch["jobs"])))
+    log("watching %d services, %d doors, %d shares and %d jobs"
+        % (len(watch["services"]), len(watch["doors"]), len(watch["shares"]), len(watch["jobs"])))
     if not os.path.isfile(os.path.join(settings.web, "index.html")):
         log("note: no index.html in %s yet; the API works, the page will not" % settings.web)
     app.start()

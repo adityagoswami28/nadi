@@ -15,7 +15,7 @@ import os
 import threading
 import time
 
-from . import VERSION, actions, alerts, collect, demos, events, forecast, rules, slow, uptime
+from . import VERSION, actions, alerts, collect, config, demos, events, forecast, rules, slow, uptime
 from .store import History, SERIES
 from .util import safe
 
@@ -24,7 +24,7 @@ FULL_EVERY = 5            # every 5th tick is a full one (10 s)
 BATTERY_EVERY = 3         # while plugged in, read the battery every 3rd full tick (30 s)
 MAX_STREAMS = 24
 SINCE_TRUST_S = 900       # after a restart, issues keep their "since" if Nadi was away no longer than this
-RECHECK_S = 10            # a first bad reading (service, door) is looked at again this soon before it is believed
+RECHECK_S = 10            # a first bad reading (service, door, share) is looked at again this soon before it is believed
 TICK_KEYS = ("ts", "verdict", "cpu", "mem", "temps", "battery", "net_io", "disk_io")
 
 _NULL_CPU = {"pct": None, "load": None, "cores": None, "threads": None,
@@ -35,6 +35,13 @@ _NULL_BATTERY = {"present": False, "pct": None, "status": None, "on_ac": None, "
                  "voltage_v": None, "power_w": None, "time_left_s": None,
                  "charger": {"online": None, "kind": None, "max_w": None}}
 _NULL_PING = {"gateway_ms": None, "internet_ms": None, "internet_ok": None}
+
+
+def _share_view(spec, ok, detail):
+    """One share as the snapshot shows it. The folder it needs on the server stays out of it."""
+    return {"key": spec["key"], "label": spec["label"], "what": spec["what"], "ok": ok, "detail": detail,
+            "user": spec["user"], "share": spec["share"], "host": spec["host"], "address": spec["address"],
+            "links": config.share_links(spec)}
 
 
 def _finite(obj):
@@ -181,6 +188,7 @@ class App:
                          for s in watch["services"]],
             "doors": [{"key": d["key"], "label": d["label"], "what": d.get("what", ""), "ok": None, "detail": None}
                       for d in watch["doors"]],
+            "shares": [_share_view(s, None, None) for s in watch["shares"]],
             "jobs": [{"key": j["key"], "label": j["label"], "what": j.get("what", ""), "scope": j["scope"],
                       "last_ts": None, "last_ok": None, "next_ts": None, "running": False}
                      for j in watch["jobs"]],
@@ -440,6 +448,7 @@ class App:
             },
             "services": slw["services"],
             "doors": slw["doors"],
+            "shares": slw["shares"],
             "jobs": slw["jobs"],
             "updates": slw["updates"],
             "procs": sec["procs"],
@@ -606,7 +615,7 @@ class App:
         return RECHECK_S if again else None
 
     def _task_doors(self):
-        # One read of the kernel's listening sockets serves the doors and the demos.
+        # One read of the kernel's listening sockets serves the doors, the shares and the demos.
         sockets = collect.read_listen_sockets(self.root)
         listeners = None if sockets is None else {port for port, _uid, _inode in sockets}
         if self.demos.enabled:
@@ -658,7 +667,39 @@ class App:
             out.append({"key": spec["key"], "label": spec["label"], "what": spec.get("what", ""),
                         "ok": ok, "detail": detail})
         self._put("doors", out)
+        again = self._look_at_shares(listeners) or again
         return RECHECK_S if again else None
+
+    def _look_at_shares(self, listeners):
+        """Can each network folder be opened? True when one of them wants an early second look.
+
+        Two things must hold: something listens on Samba's port and, when the settings name a
+        `path`, a drive is mounted there. Without the drive Samba can still answer, with an empty folder.
+        """
+        specs = self.watch["shares"]
+        if not specs:
+            return False
+        mounts = collect.read_mount_points(self.root) if any(s["path"] for s in specs) else None
+        before = {s["key"]: s for s in self.slow["shares"]}
+        out = []
+        again = False
+        for spec in specs:
+            was = before[spec["key"]]
+            heard = None if listeners is None else spec["port"] in listeners
+            mounted = True if not spec["path"] else None if mounts is None else spec["path"] in mounts
+            if heard is False:
+                ok, detail = False, "Nothing is listening on port %d" % spec["port"]
+            elif mounted is False:
+                ok, detail = False, "The drive is not connected to the server"
+            elif heard and mounted:
+                ok, detail = True, "Ready"
+            else:
+                ok, detail = None, None             # half of it could not be read: not known
+            if self._doubt("share." + spec["key"], ok, was["ok"]):
+                ok, detail, again = True, was["detail"], True
+            out.append(_share_view(spec, ok, detail))
+        self._put("shares", out)
+        return again
 
     def _task_jobs(self):
         specs = self.watch["jobs"]

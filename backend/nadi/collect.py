@@ -679,6 +679,24 @@ def parse_mounts(text):
     return out
 
 
+def _unescape_mount(text):
+    # The kernel writes a space, tab, line end, backslash or # in a path as a backslash and three octal digits.
+    return re.sub(r"\\([0-3][0-7]{2})", lambda m: chr(int(m.group(1), 8)), text)
+
+
+def read_mount_points(root):
+    """Every folder something is mounted on, of any kind, or None when the kernel's list can't be read.
+
+    An "autofs" line is left out: it is systemd waiting to mount a drive there, and it is there
+    whether or not the drive is.
+    """
+    text = root.all_text("/proc/mounts")
+    if not text:
+        return None
+    lines = (line.split(" ") for line in text.split("\n"))
+    return {_unescape_mount(parts[1]) for parts in lines if len(parts) > 2 and parts[2] != "autofs"}
+
+
 class DiskCollector:
     def __init__(self, root, statvfs=os.statvfs):
         self.root = root

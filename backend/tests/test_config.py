@@ -196,6 +196,60 @@ class WatchTests(FileCase):
         self.assertEqual(watch["ping"], {"internet": "9.9.9.9"})
         self.assertNotIn("deploy", watch)                   # that table is for deploy.sh alone
 
+    def test_shares_take_their_defaults(self):
+        _settings, watch = self.load('[[shares]]\nkey = "x"\nlabel = "X"\nshare = "Photos"\nhost = "homeserver"\n')
+        self.assertEqual(watch["shares"], [
+            {"key": "x", "label": "X", "what": "", "share": "Photos", "host": "homeserver", "address": None,
+             "user": None, "path": None, "port": 445}])
+        for text in ("", "shares = []\n", FULL):
+            self.assertEqual(self.load(text)[1]["shares"], [])
+        self.assertEqual(config.load({})[1]["shares"], [])
+
+    def test_the_links_of_a_share(self):
+        def links(**more):
+            share = dict({"key": "x", "label": "X", "share": "Photos", "host": "homeserver.example.ts.net"}, **more)
+            return config.share_links(config.check_watch({"shares": [share]})["shares"][0])
+        self.assertEqual(links(user="sam", address="100.101.102.103"), {
+            "computer": "smb://sam@homeserver.example.ts.net/Photos", "phone": "smb://100.101.102.103"})
+        self.assertEqual(links(), {"computer": "smb://homeserver.example.ts.net/Photos",
+                                   "phone": "smb://homeserver.example.ts.net"})
+        self.assertEqual(links(share="Family photos 2026", user="sam")["computer"],
+                         "smb://sam@homeserver.example.ts.net/Family%20photos%202026")
+        # A link without the port would open another server than the one that was checked.
+        self.assertEqual(links(port=1445, address="100.101.102.103"), {
+            "computer": "smb://homeserver.example.ts.net:1445/Photos", "phone": "smb://100.101.102.103:1445"})
+
+    def test_a_share_lets_nothing_into_its_link(self):
+        good = {"key": "x", "label": "X", "share": "Photos", "host": "homeserver", "user": "sam"}
+        config.check_watch({"shares": [good]})
+        signs = ["@", "/", ":", "?", "#", "%", "\\", "\n", "\r", "\t", "\0", "\u202e", "\u00e9", "<", '"', "'", "&", ";"]
+        for key in ("share", "host", "user"):
+            for sign in signs:
+                for value in ("home" + sign + "secret", sign + "home", "home" + sign):
+                    with self.assertRaises(config.ConfigError, msg=(key, value)) as caught:
+                        config.check_watch({"shares": [dict(good, **{key: value})]})
+                    # The value may hold a password someone put there: it never reaches the log.
+                    self.assertNotIn("secret", str(caught.exception))
+        refused = {
+            "key": ["", "two words", "x\n", 5],
+            "share": ["", " ", " Photos", "Photos ", "..", ".", "a" * 81, 5, None, ["Photos"]],
+            "host": ["", " ", "two words", "a..b", ".a", "a.", "-a", "a-", "a_b", "a" * 64, "a." * 127 + "a", 5, None],
+            "user": ["", " ", "sam smith", "-sam", "a" * 65, 5, None],
+            "address": ["", "homeserver", "100.101.102", "100.101.102.103/24", "100.101.102.103\n", " 100.101.102.103",
+                        "fe80::1%eth0", "::1", 1684366951, True, None],
+            "path": ["", "mnt/photos", "~/photos", "/mnt/../etc", "/mnt/photos\n", "/mnt/\0", 5, None],
+            "port": [0, 65536, -1, "445", True, 44.5, None],
+        }
+        for key, values in refused.items():
+            for value in values:
+                with self.assertRaises(config.ConfigError, msg=(key, value)):
+                    config.check_watch({"shares": [dict(good, **{key: value})]})
+
+    def test_the_folder_of_a_share_is_written_as_the_kernel_writes_it(self):
+        for written, kept in (("/mnt/photos/", "/mnt/photos"), ("//mnt//./my photos", "/mnt/my photos"), ("/", "/")):
+            share = {"key": "x", "label": "X", "share": "Photos", "host": "homeserver", "path": written}
+            self.assertEqual(config.check_watch({"shares": [share]})["shares"][0]["path"], kept)
+
     def test_the_environment_wins_over_the_file(self):
         settings, _watch = self.load(FULL, NADI_BIND="127.0.0.1", NADI_PORT="10999")
         self.assertEqual((settings.bind, settings.port, settings.name), (["127.0.0.1"], 10999, "Homelab"))
@@ -221,6 +275,7 @@ class WatchTests(FileCase):
         service = '[[services]]\nkey = "x"\nlabel = "X"\n'
         door = '[[doors]]\nkey = "x"\nlabel = "X"\n'
         job = '[[jobs]]\nkey = "x"\nlabel = "X"\n'
+        share = '[[shares]]\nkey = "x"\nlabel = "X"\n'
         cases = [
             ('[[service]]\nkey = "x"\n', "unknown table 'service'"),
             ('[sever]\nport = 1\n', "unknown table 'sever'"),
@@ -253,6 +308,14 @@ class WatchTests(FileCase):
             (door + 'check = "port"\nport = true\n', "needs port"),
             (door + 'check = "ping"\n', "check must be"),
             (door + 'check = "lan"\nport = 22\n', "only for check"),
+            ('shares = "Photos"\n', "shares must be a list"),
+            (share + 'host = "homeserver"\n', "needs share"),
+            (share + 'share = "Photos"\n', "needs host"),
+            (share + 'share = "Photos"\nhost = "homeserver"\npassword = "x"\n', "unknown key 'password'"),
+            (share + 'share = "Photos"\nhost = "homeserver"\naddress = "homeserver"\n', "address must be"),
+            (share + 'share = "Photos"\nhost = "homeserver"\nuser = "sam:x"\n', "never with a password"),
+            (share + 'share = "Photos"\nhost = "homeserver"\n' + share + 'share = "Music"\nhost = "homeserver"\n',
+             "used twice"),
             (job + 'unit = "x"\n', "scope must be"),
             (job + 'unit = "x"\nscope = "probe"\n', "scope must be"),
             (job + 'scope = "system"\n', "needs unit"),
@@ -570,11 +633,21 @@ class ExampleFileTests(unittest.TestCase):
             "Auto updates"])
         self.assertEqual(sorted(set(s["scope"] for s in watch["services"])), ["probe", "system", "user"])
         self.assertEqual([d["check"] for d in watch["doors"]], ["port", "port", "tailscale", "lan"])
+        self.assertEqual(watch["shares"], [])               # its example is a comment: off until you want it
         self.assertEqual([j["label"] for j in watch["jobs"]], [
             "Nightly backup", "Off-site copy", "Backup check", "Security updates"])
         self.assertEqual([j["key"] for j in watch["jobs"] if j.get("max_age_h")], ["backup"])
         self.assertEqual(watch["folders"], config.DEFAULT_WATCH["folders"])
         self.assertEqual(watch["ping"], config.DEFAULT_WATCH["ping"])
+
+    def test_its_share_example_loads_once_the_marks_are_taken_off(self):
+        with open(EXAMPLE_TOML, encoding="utf-8") as fh:
+            lines = fh.read().split("\n")
+        start = lines.index("# [[shares]]")
+        block = [line[2:] for line in lines[start:lines.index("", start)]]
+        shares = config.check_watch(config.tomllib.loads("\n".join(block)))["shares"]
+        self.assertEqual([config.share_links(s) for s in shares], [
+            {"computer": "smb://sam@homeserver.example.ts.net/Photos", "phone": "smb://100.101.102.103"}])
 
     def test_its_deploy_table(self):
         deploy = config.read_file(EXAMPLE_TOML)["deploy"]

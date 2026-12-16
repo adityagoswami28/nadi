@@ -3,7 +3,7 @@ import threading
 import time
 import unittest
 
-from nadi import actions
+from nadi import actions, config
 from nadi.store import Store
 
 from helpers import make_watch
@@ -56,6 +56,8 @@ def snapshot(*issues):
              "state": "failed", "ok": False, "since": NOW - 3 * 3600, "mem": None}],
         "doors": [{"key": "ssh", "label": "SSH", "what": "Terminal login", "ok": False,
                    "detail": "Nothing is listening on port 22"}],
+        "shares": [{"key": "photo-drive", "label": "Photo drive", "what": "8 TB of photos", "ok": False,
+                    "detail": "The drive is not connected to the server", "user": "sam", "share": "Photos"}],
         "jobs": [{"key": "backup", "label": "Nightly backup", "what": "", "scope": "system",
                   "last_ts": NOW - 50 * 3600, "last_ok": False, "next_ts": NOW + 7200, "running": False}],
         "updates": {"pending": 4, "security": 1, "reboot_required": True, "last_run_ts": NOW - 86400},
@@ -511,6 +513,8 @@ class PromptTests(unittest.TestCase):
             "update.reboot": ["The file /run/reboot-required exists", "Updates waiting: 4, of which 1 are security"],
             "door.ssh": ['It is the way in called "SSH" (Terminal login).',
                          "Nadi looks for something listening on TCP port 22"],
+            "share.photo-drive": ['It is the network folder called "Photo drive" (8 TB of photos).',
+                                  'Samba shares it under the name "Photos".'],
             "job.backup": ['It is the scheduled job "Nightly backup"', "the timer backup.timer and the service "
                            "backup.service, a system unit (systemctl).", "and it did not finish well.",
                            "Next run: 2026-12-14 06:31 UTC (in 2 hours).", "older than 36 hours"],
@@ -523,6 +527,15 @@ class PromptTests(unittest.TestCase):
                 self.assertIn(part, text, key)
             self.assertIn("Nothing else is showing now.", text)
 
+    def test_a_share_brings_what_the_settings_say_about_it(self):
+        watch = config.check_watch({"shares": [{
+            "key": "photo-drive", "label": "Photo drive", "share": "Photos", "host": "homeserver.example.ts.net",
+            "user": "sam", "path": "/mnt/photos"}]})
+        shown = issue("share.photo-drive", title="Photo drive cannot be opened")
+        _title, text = actions.write_prompt(snapshot(shown), shown, name=None, watch=watch)
+        self.assertIn("listening on TCP port 445", text)
+        self.assertIn("a drive mounted at /mnt/photos, in /proc/mounts", text)
+
     def test_a_kind_nadi_has_never_heard_of_still_gets_a_whole_prompt(self):
         for snap in (snapshot(issue("moon.phase", title="The moon is full")),
                      {"verdict": {"issues": [issue("moon.phase", title="The moon is full")]}}):
@@ -532,7 +545,7 @@ class PromptTests(unittest.TestCase):
             self.assertIn("Look into it.", text)
 
     def test_a_snapshot_with_holes_or_nonsense_in_it_does_not_break_the_prompt(self):
-        keys = ["service.photo-library", "door.ssh", "job.backup", "disk.main", "temp.cpu", "mem.low",
+        keys = ["service.photo-library", "door.ssh", "share.photo-drive", "job.backup", "disk.main", "temp.cpu", "mem.low",
                 "power.health", "net.internet", "update.reboot", EVIL_KEY]
         hollow = {k: None for k in snapshot()}
         odd = {k: "text" for k in snapshot()}

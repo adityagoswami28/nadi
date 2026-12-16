@@ -26,6 +26,7 @@ def healthy():
         "services": [{"key": "media-server", "label": "Media server", "state": "active", "ok": True},
                      {"key": "notes-sync", "label": "Notes sync", "state": "healthy", "ok": True}],
         "doors": [{"key": "ssh", "label": "SSH", "ok": True, "detail": "Listening on port 22"}],
+        "shares": [{"key": "photo-drive", "label": "Photo drive", "ok": True, "detail": "Ready"}],
         "jobs": [{"key": "backup", "label": "Nightly backup", "last_ts": NOW - 20 * 3600, "last_ok": True}],
         "updates": {"pending": 0, "security": 0, "reboot_required": False},
         "failed_units": [],
@@ -69,6 +70,7 @@ def everything_wrong():
     snap["services"][0].update(state="failed", ok=False, auto_restart=True, restarts=5)
     snap["services"][1].update(state="down", ok=False, auto_restart=None, restarts=None)
     snap["doors"][0].update(ok=False, detail="Nothing is listening on port 22")
+    snap["shares"][0].update(ok=False, detail="The drive is not connected to the server")
     snap["jobs"][0].update(last_ok=False, last_ts=NOW - 50 * 3600, next_ts=NOW + 5 * 3600)
     snap["updates"]["reboot_required"] = True
     snap["failed_units"] = ["foo.service"]
@@ -257,6 +259,23 @@ class ThresholdTests(unittest.TestCase):
         self.assertEqual(keys(run(snap, state)), [("service.media-server", "warn")])
         snap["services"][0].update(state="active", ok=True)
         self.assertEqual((run(snap, state), state["quiet"]), (calm, set()))
+
+    def test_a_share_that_cannot_be_opened_is_warn(self):
+        snap = healthy()
+        snap["shares"][0].update(ok=False, detail="Nothing is listening on port 445")
+        verdict = run(snap)
+        self.assertEqual(keys(verdict), [("share.photo-drive", "warn")])
+        self.assertEqual(verdict["summary"], "Photo drive, a network folder, cannot be opened.")
+        snap["host"]["uptime_s"] = 60                           # just started: Samba may still be on its way
+        state = {}
+        self.assertEqual(keys(run(snap, state)), [])
+        self.assertTrue(rules.is_blind("share.photo-drive", state["blind"]))
+        snap["host"]["uptime_s"] = 5000
+        snap["shares"][0].update(ok=None, detail=None)          # not known: no issue, and no end of one either
+        self.assertEqual(keys(run(snap, state)), [])
+        self.assertTrue(rules.is_blind("share.photo-drive", state["blind"]))
+        del snap["shares"]
+        self.assertEqual(keys(run(snap, state)), [])
 
     def test_closed_door_is_crit(self):
         snap = healthy()
@@ -636,8 +655,8 @@ class NextTests(unittest.TestCase):
         seen = {i["key"] for i in verdict["issues"]}
         self.assertEqual(seen, {
             "temp.cpu", "temp.ssd", "mem.low", "mem.swap", "disk.main", "cpu.load", "power.battery", "power.health",
-            "service.media-server", "service.notes-sync", "door.ssh", "net.internet", "job.backup",
-            "job.backup.stale", "unit.foo.service", "update.reboot"})
+            "service.media-server", "service.notes-sync", "door.ssh", "share.photo-drive", "net.internet",
+            "job.backup", "job.backup.stale", "unit.foo.service", "update.reboot"})
         for issue in verdict["issues"]:
             text = issue["next"]
             self.assertIsInstance(text, str, issue["key"])
@@ -810,6 +829,17 @@ class NextTests(unittest.TestCase):
             snap["doors"][0].update(ok=False, detail=detail)
             self.assertEqual(said(run(snap)), (
                 "Nadi keeps checking. This clears by itself as soon as this way in works again.", None), detail)
+
+    def test_a_share_that_is_not_ready(self):
+        snap = healthy()
+        snap["shares"][0].update(ok=False, detail="Nothing is listening on port 445")
+        self.assertEqual(said(run(snap)), (
+            "It cannot be opened until Samba, the program that shares it, runs again. "
+            "Nadi cannot tell whether anything starts Samba by itself.", None))
+        snap["shares"][0].update(detail="The drive is not connected to the server")
+        self.assertEqual(said(run(snap)), (
+            "This clears once the drive is connected and mounted on the server again. "
+            "Nadi cannot tell whether that happens by itself.", None))
 
     def test_no_internet(self):
         snap = healthy()

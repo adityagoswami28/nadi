@@ -46,7 +46,7 @@ the battery every 10 s on battery power and every 30 s while plugged in. Everyth
 ```json
 {
   "ts": 1797222662.1,
-  "version": "1.0.0",
+  "version": "1.2.0",
   "host": {
     "name": "homelab",
     "model": "15-inch laptop",
@@ -143,6 +143,11 @@ the battery every 10 s on battery power and every 30 s while plugged in. Everyth
   "doors": [
     {"key": "ssh", "label": "SSH", "what": "Terminal login from a laptop or phone", "ok": true, "detail": "Listening on port 22"}
   ],
+  "shares": [
+    {"key": "photo-drive", "label": "Photo drive", "what": "8 TB of photos, read-only", "ok": true, "detail": "Ready",
+     "user": "sam", "share": "Photos", "host": "homeserver.example.ts.net", "address": "100.101.102.103",
+     "links": {"computer": "smb://sam@homeserver.example.ts.net/Photos", "phone": "smb://100.101.102.103"}}
+  ],
   "jobs": [
     {"key": "backup", "label": "Nightly backup", "what": "Copies the apps' data to a second disk",
      "scope": "system", "last_ts": 1797149000.0, "last_ok": true, "next_ts": 1797235256.0, "running": false}
@@ -193,7 +198,7 @@ Notes on fields:
   plain sentence. `issues` is sorted worst first; empty when all is well.
 - `verdict.issues[].key` says what the issue is about: `temp.cpu`, `temp.ssd`, `mem.low`, `mem.swap`, `disk.main`,
   `cpu.load`, `power.battery`, `power.health`, `net.internet`, `update.reboot`, `service.<key>`, `door.<key>`,
-  `job.<key>` (the last run failed), `job.<key>.stale` (overdue) and `unit.<name>` (some other systemd unit failed).
+  `share.<key>`, `job.<key>` (the last run failed), `job.<key>.stale` (overdue) and `unit.<name>` (some other systemd unit failed).
   The page uses the part before the first dot to link an issue to a vital or a section.
 - `verdict.issues[].since` survives a Nadi restart of 15 minutes or less.
 - `verdict.issues[].next` is one plain sentence on what happens next: whether something is already trying to mend it,
@@ -202,8 +207,8 @@ Notes on fields:
   will stay this way until someone acts, `null` when Nadi cannot tell.
 - `verdict.issues[].thread` is `{"link": "https://…", "ts": 1797222662.1}` when a coding agent was asked to look into
   this issue while it has been showing, else `null`. The key is absent when actions are switched off.
-- An issue key maps to a row of the page: `service.<key>` to that service, `door.<key>` to that door, `job.<key>` and
-  `job.<key>.stale` to that job, `update.reboot` to the updates box. The page shows the issue's note on that row too.
+- An issue key maps to a row of the page: `service.<key>` to that service, `door.<key>` to that door,
+  `share.<key>` to that share, `job.<key>` and `job.<key>.stale` to that job, `update.reboot` to the updates box. The page shows the issue's note on that row too.
 - `disk.forecast` is one more issue key (level `watch`): the outlook says the main disk is full within
   `thresholds.disk_days` days. It only shows while there is no `disk.main` issue. Once the disk is an issue itself,
   the outlook is part of that issue's `next` instead, so the disk never has two issues at once.
@@ -251,12 +256,21 @@ Notes on fields:
 - `doors[]` are the ways into the server. A door of the "port" kind is read from the kernel's list of listening
   ports (a test connection would start a service that is started on demand). It only says something is listening;
   the firewall's rules can't be read without root. `ok` is `null` until the first check.
+- `shares[]` are the network folders (Samba shares) from the settings file, `[]` when it names none. `ok` is `true`
+  (`detail` is `Ready`), `false` (`Nothing is listening on port 445` or `The drive is not connected to the server`),
+  or `null` when it has not been looked at yet or could not be read (`detail` is `null` too). Both readings come from
+  the kernel's lists, in the same 30 second check as the doors. Nadi never signs in to a share. `what` is `""` when
+  the settings give none; `user` and `address` are `null`.
+- `shares[].links` are ready to use as they are. `computer` opens the share itself, with the login name when there is
+  one. `phone` is the bare server address (`address`, else `host`) with no login and no share name: the Files app
+  lists the shares after signing in. A share name's spaces are `%20`. A port other than 445 is in both links. No link
+  ever holds a password: the settings file has no key for one.
 - `updates.pending` and `security` come from the tool `/usr/lib/update-notifier/apt-check` (Ubuntu has it; on
   Debian it comes with the package `update-notifier-common`). `reboot_required` says whether the file
   `/run/reboot-required` exists, so it is always `false` on systems that never write it. `last_run_ts` is when
   unattended upgrades last ran.
 - `events` holds the newest 40, newest first. `level`: `info`, `good`, `watch`, `warn`, `crit`. `kind`: `boot`,
-  `power`, `service`, `door`, `temp` (also used for load), `disk`, `mem`, `net`, `update`, `job`, `agent` (someone
+  `power`, `service`, `door`, `share`, `temp` (also used for load), `disk`, `mem`, `net`, `update`, `job`, `agent` (someone
   asked an agent to look into an issue), `action` (someone stopped or started a demo), `nadi` (first start, or
   trouble saving history). Nadi's own restarts are
   not logged. `link` is an address that belongs to the entry (the agent's thread), else `null`.
@@ -293,7 +307,7 @@ The shape never changes. A part that is missing shows up as `null` readings or a
 | swap | `swap_total` and `swap_used` are `0`, `swap_pct` is `0.0` |
 | Wi-Fi (a network cable) | `net.wifi` is `null` |
 | Tailscale | `net.tailscale` is `{"state": null, "ip": null, "name": null, "peers": []}` |
-| services, doors or jobs set up | the list is `[]` |
+| services, doors, shares or jobs set up | the list is `[]` |
 | history yet (a first start) | `forecast` has `state: "learning"` and `null` numbers; `uptime` is `{"since_ts": null, "pct_30d": null, "days": [], "outages": []}` |
 | `[actions]` table | `actions.agent` and `actions.demos` are `false`, issues have no `thread` key, `demos` is `{"ts": null, "items": []}`, `POST /api/act/agent` and `POST /api/act/demo` are `405` |
 | `apt-check` tool (most systems other than Ubuntu) | `updates.pending` and `security` are `null`. Without unattended upgrades `last_run_ts` is `null` too. `reboot_required` is `false` |
@@ -489,6 +503,7 @@ keeps or answers `/api/…` requests, which always go to the server.
 | Power | battery health < 70 % | running on battery | on battery and < 20 % |
 | A watched service down, unless it was stopped with Nadi's own button | | any | |
 | A way in closed (any door in the settings) | | | any |
+| A network folder not ready (any share in the settings) | | yes | |
 | Internet unreachable for 2 min | | yes | |
 | A job's last run failed, or a systemd unit is in `failed` | yes | | |
 | A job's last run is older than its `max_age_h` | yes | | |
@@ -503,9 +518,9 @@ How the rules avoid false alarms:
 
 - Some laptop CPUs really do touch 95 to 98 °C for a second or two when they sprint, with the fans still at rest.
   That is why "critical" needs 10 s in a row (`CPU_CRIT_HOLD_S` in `rules.py`).
-- A service, probe or door that looks down right after looking fine is checked again 10 s later before it counts.
+- A service, probe, door or share that looks down right after looking fine is checked again 10 s later before it counts.
   A service that is `activating` gets 2 minutes. The home network door needs two failed checks in a row.
 - A service stopped with Nadi's own button is down on purpose until it runs again (see "Demos").
-- For the first 2 minutes after the server starts, services, doors, internet and jobs are not judged.
+- For the first 2 minutes after the server starts, services, doors, shares, internet and jobs are not judged.
 - When a check could not be made at all (the tool didn't answer), open issues stay open instead of "solving" themselves.
 - A rule whose reading is `null` is simply not judged: a machine with no battery never gets a battery warning.

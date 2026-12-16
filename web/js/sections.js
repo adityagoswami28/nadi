@@ -17,7 +17,7 @@ const minute = () => Math.floor(Date.now() / 60000);
 // ---------------------------------------------------------------- rows with a note
 
 /** What Nadi can truly say about a row that looks failed while the verdict has no issue for it yet. */
-const NOT_JUDGED = "Nadi checks again before it calls this a problem.";
+export const NOT_JUDGED = "Nadi checks again before it calls this a problem.";
 
 /** The small sign that a row has more to tell. */
 const moreSign = () => h("span", { class: "more-sign", "aria-hidden": "true" }, icon("chevron"));
@@ -27,7 +27,7 @@ const moreSign = () => h("span", { class: "more-sign", "aria-hidden": "true" }, 
  * none, in the first minutes after a start for one, a modest note made from the row's own reading.
  * The key also lets an open note find the new button when the list is rebuilt.
  */
-function noteButton(cls, issueKeys, fallback, children) {
+export function noteButton(cls, issueKeys, fallback, children) {
   const btn = h("button", { type: "button", class: cls, dataset: { noteKey: "row:" + issueKeys[0] } }, children, moreSign());
   bindNote(btn, () => {
     for (const key of issueKeys) {
@@ -39,14 +39,17 @@ function noteButton(cls, issueKeys, fallback, children) {
   return btn;
 }
 
+/** What a button that outlives a rebuild is known by: the note it opens, or a mark of its own (data-hold). */
+const holdOf = (el) => el.dataset.noteKey || el.dataset.hold || null;
+
 /** Rebuild a list, and give the keyboard back to the same row if it was holding one. */
-function rebuild(list, fill) {
-  const held = list.contains(document.activeElement) ? document.activeElement.dataset.noteKey : null;
+export function rebuild(list, fill) {
+  const held = list.contains(document.activeElement) ? holdOf(document.activeElement) : null;
   clear(list);
   fill();
   if (!held) return;
-  for (const btn of $$("[data-note-key]", list)) {
-    if (btn.dataset.noteKey === held) { btn.focus({ preventScroll: true }); break; }
+  for (const btn of $$("[data-note-key], [data-hold]", list)) {
+    if (holdOf(btn) === held) { btn.focus({ preventScroll: true }); break; }
   }
 }
 

@@ -2,7 +2,7 @@
 
 Everything that differs from one server to the next lives in ONE settings file
 (TOML, see `nadi.example.toml`): the addresses Nadi listens on, the names a
-browser may use for it, and the lists of services, doors and jobs to watch.
+browser may use for it, and the lists of services, doors, shares and jobs to watch.
 The environment variable NADI_CONFIG says where that file is.
 
 - No NADI_CONFIG, or no file there: Nadi starts with the safe defaults below
@@ -19,6 +19,7 @@ import copy
 import ipaddress
 import os
 import re
+import urllib.parse
 
 from . import actions, alerts, rules
 from .util import ConfigError
@@ -45,6 +46,8 @@ DEFAULT_WATCH = {
     "doors": [
         {"key": "ssh", "label": "SSH", "what": "Terminal login", "check": "port", "port": 22},
     ],
+    # Network folders (Samba shares) the page can open. None unless the file names some.
+    "shares": [],
     # Timers. "unit" is the name shared by X.timer and X.service.
     # max_age_h: complain when the last run is older than this.
     "jobs": [],
@@ -56,17 +59,28 @@ DEFAULT_WATCH = {
     # They are filled in by check_watch, so every watch dict has them.
 }
 
-_TABLES = ("server", "services", "doors", "jobs", "folders", "ping", "thresholds", "alerts", "actions", "deploy")
+_TABLES = ("server", "services", "doors", "shares", "jobs", "folders", "ping", "thresholds", "alerts",
+           "actions", "deploy")
 _SERVER_KEYS = ("name", "bind", "port", "hosts")
 _SERVICE_KEYS = ("key", "label", "what", "scope", "unit", "url", "expect")
 _DOOR_KEYS = ("key", "label", "what", "check", "port")
+_SHARE_KEYS = ("key", "label", "what", "share", "host", "address", "user", "path", "port")
 _JOB_KEYS = ("key", "label", "what", "unit", "scope", "max_age_h")
 _FOLDER_KEYS = ("base", "top", "every_s", "first_after_s", "timeout_s")
 _PING_KEYS = ("internet",)
 
-_KEY_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+_KEY_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}\Z")        # \Z: a plain $ would let a line end through
 _UNIT_RE = re.compile(r"^[A-Za-z0-9@_.:\-]{1,128}$")
 _HOST_RE = re.compile(r"^[a-z0-9_.:\-]{1,253}$")
+
+# A share's name, host and user end up in a link that a device opens, so only characters that
+# mean nothing special in an address are let in: no @ / : ? # % and no line ends. A name may
+# hold spaces (share_links writes them as %20).
+_SHARE_RE = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_. \-]{0,78}[A-Za-z0-9_.\-])?")
+_SHARE_USER_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,63}")
+_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?"
+_SHARE_HOST_RE = re.compile(r"%s(?:\.%s)*" % (_LABEL, _LABEL))
+SMB_PORT = 445
 
 
 class Settings:
@@ -320,6 +334,53 @@ def _unit(item, where, hint=""):
     return unit
 
 
+def _check_share(item, where):
+    """One `[[shares]]` entry, checked -> a dict with every key it may have (None when not given).
+
+    The messages never repeat a refused value: someone may have tried "name:password" in it,
+    and this text ends up in the log.
+    """
+    if not isinstance(item.get("share"), str) or not _SHARE_RE.fullmatch(item["share"]):
+        raise ConfigError("%s needs share = the Samba share's name (letters, digits, spaces and . _ -)" % where)
+    if (not isinstance(item.get("host"), str) or len(item["host"]) > 253
+            or not _SHARE_HOST_RE.fullmatch(item["host"])):
+        raise ConfigError('%s needs host = the server\'s name on its own, like "homeserver.example.ts.net"' % where)
+    if "address" in item:
+        try:
+            if not isinstance(item["address"], str):
+                raise ValueError("not text")
+            ipaddress.IPv4Address(item["address"])
+        except ValueError:
+            raise ConfigError('%s: address must be an IPv4 address in quotes, like "100.101.102.103"' % where)
+    if "user" in item and not (isinstance(item["user"], str) and _SHARE_USER_RE.fullmatch(item["user"])):
+        raise ConfigError("%s: user must be a login name on its own (letters, digits and . _ -), "
+                          "never with a password" % where)
+    path = item.get("path")
+    if "path" in item:
+        if not isinstance(path, str) or not path.startswith("/") or not path.isprintable() \
+                or ".." in path.split("/"):
+            raise ConfigError('%s: path must be a full folder name on the server, like "/mnt/photos"' % where)
+        path = "/" + "/".join(part for part in path.split("/") if part not in ("", "."))     # as the kernel writes it
+    port = item.get("port", SMB_PORT)
+    if not _is_int(port) or not 1 <= port <= 65535:
+        raise ConfigError("%s: port must be a number between 1 and 65535" % where)
+    return {"key": item["key"], "label": item["label"], "what": item.get("what", ""), "share": item["share"],
+            "host": item["host"], "address": item.get("address"), "user": item.get("user"), "path": path,
+            "port": port}
+
+
+def share_links(spec):
+    """The two addresses that open a checked share: {"computer", "phone"}. Never a password.
+
+    A computer goes straight to the share. A phone gets the bare server address, the form
+    Apple documents for the Files app, which lists the shares once you are signed in.
+    """
+    port = "" if spec["port"] == SMB_PORT else ":%d" % spec["port"]
+    user = spec["user"] + "@" if spec["user"] else ""
+    return {"computer": "smb://%s%s%s/%s" % (user, spec["host"], port, urllib.parse.quote(spec["share"], safe="")),
+            "phone": "smb://%s%s" % (spec["address"] or spec["host"], port)}
+
+
 def check_watch(raw):
     """The watch lists of a settings file (already parsed), checked. What the file leaves out
     takes its default. Raises ConfigError on the first thing that is wrong."""
@@ -362,6 +423,9 @@ def check_watch(raw):
             else:
                 raise ConfigError('%s: check must be "port", "tailscale" or "lan", not %r' % (where, check))
             watch["doors"].append(item)
+
+    if "shares" in raw:
+        watch["shares"] = [_check_share(item, where) for where, item in _entries(raw, "shares", _SHARE_KEYS)]
 
     if "jobs" in raw:
         watch["jobs"] = []

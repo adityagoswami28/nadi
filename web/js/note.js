@@ -74,7 +74,7 @@ function moreOfIssue(key) {
   const vital = vitalOfIssue(key);
   if (vital) return { href: "#/" + vital, label: "See the chart" };
   const kind = String(key).split(".")[0];
-  const label = { service: "See the service", door: "See the way in", job: "See the job", update: "See the updates", unit: "See the services" }[kind];
+  const label = { service: "See the service", door: "See the way in", share: "See the folder", job: "See the job", update: "See the updates", unit: "See the services" }[kind];
   const id = kind === "update" ? "updates" : rowId(key);
   const target = document.getElementById(id) ? id : sectionOfIssue(key);
   return target && label ? { href: "#" + target, label } : null;

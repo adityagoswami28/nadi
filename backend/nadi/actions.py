@@ -324,6 +324,20 @@ def _readings(key, snap, watch, now):
             lines.append("Nadi checks that the server has an address on the home network and that the "
                          "router answers a ping.")
 
+    elif family == "share":
+        spec = _find(watch.get("shares"), rest) or _find(snap.get("shares"), rest) or {}
+        label, what = _plain(spec.get("label"), 80), _plain(spec.get("what"), 160)
+        if label:
+            lines.append('It is the network folder called "%s"%s.' % (label, " (%s)" % what if what else ""))
+        if spec.get("share"):
+            lines.append('Samba shares it under the name "%s".' % _plain(spec["share"], 80))
+        port = _num(spec.get("port"))
+        if port is not None:
+            lines.append("Nadi looks for something listening on TCP port %d, in the kernel's list of "
+                         "listening ports. It does not sign in to the share." % port)
+        if spec.get("path"):
+            lines.append("Nadi also looks for a drive mounted at %s, in /proc/mounts." % _plain(spec["path"], 200))
+
     elif family == "job":
         name = rest[:-len(".stale")] if rest.endswith(".stale") else rest
         job = _find(snap.get("jobs"), name) or {}

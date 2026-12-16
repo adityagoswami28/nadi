@@ -249,6 +249,15 @@ def _door_next(detail):
     return "Nadi keeps checking. This clears by itself as soon as this way in works again.", None
 
 
+def _share_next(detail):
+    """A network folder that cannot be opened: which half is missing is in app.py's detail."""
+    if detail.startswith("Nothing is listening on port"):
+        return ("It cannot be opened until Samba, the program that shares it, runs again. "
+                "Nadi cannot tell whether anything starts Samba by itself."), None
+    return ("This clears once the drive is connected and mounted on the server again. "
+            "Nadi cannot tell whether that happens by itself."), None
+
+
 def _job_next(job, now, failed):
     """When a job runs again, from its timer. `failed`: the issue is a failed last run (it clears
     when a run goes well); otherwise the job is overdue (it clears when any run finishes)."""
@@ -333,7 +342,7 @@ def evaluate(snap, state, now, max_age_h=None, marks=None):
     uptime = host.get("uptime_s")
     settled = uptime is None or uptime >= BOOT_GRACE_S
     if not settled:
-        blind.update(("service.", "door.", "job.", "unit.", "net.internet"))
+        blind.update(("service.", "door.", "share.", "job.", "unit.", "net.internet"))
 
     # ---- CPU temperature: watch and warn must hold for 2 minutes, crit for 10 seconds
     temps = snap.get("temps") or {}
@@ -553,6 +562,22 @@ def evaluate(snap, state, now, max_age_h=None, marks=None):
                 "%s, a way into the server, is closed." % label, "door",
                 event=("%s is closed" % label, detail.rstrip(".") + "."),
                 clear=("%s is open again" % label, "This way into the server works again."),
+                appear_s=0, clear_s=0, next=then, self_heals=heals)
+
+    # ---- network folders
+    if settled:
+        for share in snap.get("shares") or []:
+            name = "share.%s" % share.get("key")
+            if share.get("ok") is None:
+                blind.add(name)
+            if share.get("ok") is not False:
+                continue
+            label = share.get("label") or share.get("key")
+            detail = share.get("detail") or "it is not ready"
+            then, heals = _share_next(detail)
+            add(name, "warn", "%s cannot be opened" % label, detail,
+                "%s, a network folder, cannot be opened." % label, "share",
+                clear=("%s can be opened again" % label, "This network folder is ready again."),
                 appear_s=0, clear_s=0, next=then, self_heals=heals)
 
     # ---- internet, unreachable for 2 minutes

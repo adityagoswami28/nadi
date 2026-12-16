@@ -143,6 +143,29 @@ label = "Home network"
 what  = "Reach it at home on 192.168.1.20"
 check = "lan"
 
+# ---------------------------------------------------------------- shares (optional)
+#
+# Network folders (Samba shares) the page can open on the device you hold. Nadi does not
+# set Samba up and never signs in to it.
+#   share    the share's name in Samba's settings: letters, digits, spaces and . _ -
+#   host     the server's name, as a computer reaches it
+#   address  optional: the IPv4 address a phone uses instead, for a phone that cannot find the name
+#   user     optional: the login name to fill in. There is no key for a password, on purpose:
+#            the device asks for it, and everyone who can read the page can read the rest.
+#   path     optional: where the drive is mounted on the server. Not mounted = not ready.
+#   port     optional: 445 unless Samba listens somewhere else
+# No [[shares]]: the page has no such section and nothing is checked.
+
+# [[shares]]
+# key     = "photo-drive"
+# label   = "Photo drive"
+# what    = "8 TB of photos, read-only"
+# share   = "Photos"
+# host    = "homeserver.example.ts.net"
+# address = "100.101.102.103"
+# user    = "sam"
+# path    = "/mnt/photos"
+
 # ---------------------------------------------------------------- jobs
 #
 # Things that run on a timer. `unit` is the name its timer and its service share:

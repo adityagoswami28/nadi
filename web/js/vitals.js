@@ -29,6 +29,7 @@ export function sectionOfIssue(key) {
   const k = String(key || "").toLowerCase();
   if (/^(service|unit|probe)/.test(k)) return "sec-services";
   if (/^(door|way|ssh|cockpit)/.test(k)) return "sec-doors";
+  if (/^share/.test(k)) return "sec-shares";
   if (/^(job|backup|update|reboot|restart)/.test(k)) return "sec-night";
   return null;
 }

@@ -2,7 +2,7 @@
 
 A health page for a home Linux server. It reads. If you switch them on, it can also do three things: ask a coding agent to look into something that failed, stop a demo server you left running, and start, stop or restart a service you named. *Nadi* (नाड़ी) is Sanskrit for pulse.
 
-https://github.com/user-attachments/assets/25280867-308f-44ad-ba14-9ad3bca25c77
+https://github.com/user-attachments/assets/e6855996-13f8-4288-a423-cc561c4f377d
 
 A 48-second look at Nadi on a laptop and a phone, with music. The desk is a 3D scene. Both screens show the real page, fed with invented data. The same film as a file: [`docs/media/nadi-film.mp4`](docs/media/nadi-film.mp4). It was filmed with version 1.3, so the start, stop and restart buttons in a watched service's note are not in it.
 

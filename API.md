@@ -32,6 +32,7 @@ is set in a settings file: see `nadi.example.toml` and the README.
 | `GET /api/brief` | The whole reading as one or two sentences of plain text, fit to be read aloud. `?format=json` gives `{"level", "headline", "text", "issues": [{"key", "level", "title"}], "ts"}` |
 | `POST /api/act/agent` | Ask a coding agent to look into one issue (below). `405` unless actions are switched on |
 | `POST /api/act/demo` | Stop or start one demo server (below). `405` unless actions are switched on |
+| `POST /api/act/service` | Start, stop or restart one watched service (below). `405` unless actions are switched on |
 | `GET /sw.js` | The page's service worker, with a build mark and the list of the page's files put in front of it (below) |
 | any other `/api/…` | `404` |
 | anything else | Static files from the web folder; `/` serves `index.html` |
@@ -46,7 +47,7 @@ the battery every 10 s on battery power and every 30 s while plugged in. Everyth
 ```json
 {
   "ts": 1797222662.1,
-  "version": "1.3.0",
+  "version": "1.4.0",
   "host": {
     "name": "homelab",
     "model": "15-inch laptop",
@@ -138,7 +139,7 @@ the battery every 10 s on battery power and every 30 s while plugged in. Everyth
   "services": [
     {"key": "media-server", "label": "Media server", "what": "Films and series for the living room", "scope": "user",
      "state": "active", "ok": true, "since": 1796893300.0, "mem": 593494016, "auto_restart": true, "restarts": 0,
-     "stopped_by": null}
+     "stopped_by": null, "can": ["restart", "stop"]}
   ],
   "doors": [
     {"key": "ssh", "label": "SSH", "what": "Terminal login from a laptop or phone", "ok": true, "detail": "Listening on port 22"}
@@ -155,8 +156,8 @@ the battery every 10 s on battery power and every 30 s while plugged in. Everyth
   "updates": {"pending": 0, "security": 0, "reboot_required": false, "last_run_ts": 1797163020.0},
   "procs": {
     "count": 253,
-    "by_cpu": [{"pid": 1234, "name": "mediaserver", "user": "user", "cpu_pct": 5.6, "mem": 1508401152}],
-    "by_mem": [{"pid": 1234, "name": "mediaserver", "user": "user", "cpu_pct": 5.6, "mem": 1508401152}]
+    "by_cpu": [{"pid": 1234, "name": "mediaserver", "user": "user", "service": "media-server", "cpu_pct": 5.6, "mem": 1508401152}],
+    "by_mem": [{"pid": 1234, "name": "mediaserver", "user": "user", "service": "media-server", "cpu_pct": 5.6, "mem": 1508401152}]
   },
   "events": [
     {"ts": 1796893279.0, "level": "info", "kind": "boot", "title": "Woke up", "detail": "The server started.", "link": null}
@@ -176,7 +177,7 @@ the battery every 10 s on battery power and every 30 s while plugged in. Everyth
   "thresholds": {"cpu_temp": [80, 90, 97], "ssd_temp": [70, 78, 83], "mem_available": [15, 8, 4],
                  "swap_used": [50, 80], "disk_used": [80, 90, 95], "battery_health": 70, "battery_low": 20,
                  "disk_days": 14},
-  "actions": {"agent": false, "demos": false},
+  "actions": {"agent": false, "demos": false, "services": true},
   "demos": {"ts": 1797222650.0, "items": [
     {"id": "u-3f9a1c2b7d", "kind": "unit", "name": "Garden notes", "project": "garden-notes", "ports": [8420],
      "state": "running", "since": 1797000000.0, "mem": 212000000, "can_start": false},
@@ -235,6 +236,9 @@ Notes on fields:
   online ones first.
 - `procs.*[].name` is the short program name only. **Never command lines** (they can hold secrets). Each list holds
   at most 8. `user` is a login name, or a number when the account has no name on this machine (a container's).
+- `procs.*[].service` is the `key` of the entry in `services` that the program runs in, or `null` when it runs in none
+  of them. Nadi reads it from `/proc/<pid>/cgroup`. The page shows that service's `label` and `what` under the
+  program's name, which tells two programs with the same name apart.
 - `services[].scope`: `user` (a systemd user unit), `system`, or `probe` (an HTTP health check). `state` is
   systemd's `ActiveState` (`active`, `inactive`, `failed`, `activating`…), `missing` (no such unit), `healthy`/`down`
   for probes, or `null` when it could not be asked. Probes have `mem: null`, and `since: null` until a change is seen.
@@ -245,6 +249,10 @@ Notes on fields:
   last started by hand (systemd's `NRestarts`), `null` wherever `auto_restart` has nothing to go on. A service whose
   `state` is `failed` is one systemd has stopped trying to start. Both come from the same `systemctl show` call as
   the rest, and the verdict uses them for an issue's `next`.
+- `services[].can` is what `POST /api/act/service` would do to the service now: some of `"start"`, `"restart"` and
+  `"stop"`. It holds only words from the service's `buttons` in the settings. `[]` for a service without `buttons`, for
+  Nadi itself, and while the service is starting or stopping. `actions.services` is `true` when any service has
+  `buttons`. Whether this visitor may press is `can_act` of `GET /api/me`.
 - `services[].stopped_by` is the name of the person who stopped the service with Nadi's own button (see "Demos"),
   while it is down because of that, else `null`. `ok` is still `false` and `state` is still systemd's word (`failed`
   when the program ended with an error code on being told to stop), but it is no issue: the verdict, the journal
@@ -445,6 +453,33 @@ briefly and whoever starts it:
 - It has no end by age. Nadi keeps the stopped unit past the 30 days of the list for as long as the unit is in
   `[[services]]` with scope `user` and has not run again, also when Nadi restarts. Nadi remembers 32 stopped units.
   When there are more, the oldest goes first, and a watched service only when all 32 are such services.
+
+## Service buttons (`POST /api/act/service`)
+
+Starts, stops or restarts one watched service. The request is checked exactly like `POST /api/act/agent`:
+`{"service": "media-server", "do": "restart"}`. `do` is `start`, `stop` or `restart`. The key must be that of a
+`[[services]]` entry with `buttons`, and the word must be one of them. The unit comes from the settings, never from the
+request. Nadi runs `systemctl --user` with that word and that unit.
+
+After a start or a restart Nadi looks twice, 1.5 seconds apart, because systemd calls a program that gives up at once
+running for a moment. A restart counts only when systemd gave the unit a new run (`InvocationID`).
+
+| Status | Body | When |
+|---|---|---|
+| `200` | `{"ok": true, "service": {…}, "say": "…"}` | Done. `service` is the entry of `services` as it is now. Stopping what is stopped, or starting what runs, is also `200` |
+| `400` | `{"ok": false, "error": "bad-request", "say": "…"}` | Not JSON, too long, no `service`, a `do` that is none of the three, or a missing header |
+| `403` | `{"ok": false, "error": "not-allowed", "say": "…"}` | The caller may not act, or the `Origin` is wrong |
+| `404` | `{"ok": false, "error": "no-such-service", "say": "…"}` | No service with that key has `buttons` |
+| `405` | plain text | Actions are switched off |
+| `409` | `{"ok": false, "error": "not-offered", "say": "…"}` | The word is not in the service's `buttons`, or the unit is Nadi's own |
+| `409` | `{"ok": false, "error": "not-running", "say": "…"}` | `restart` for a service that is not running |
+| `429` | `{"ok": false, "error": "busy", "say": "…"}` | Another stop or start is still under way, a demo's included |
+| `502` | `{"ok": false, "error": "failed", "say": "…"}` | systemd refused, took longer than 20 seconds, or the program ended right after the start |
+| `503` | `{"ok": false, "error": "not-enabled", "say": "…"}` | Actions are on but no service has `buttons` |
+
+A service stopped this way is down on purpose: `stopped_by` names who did it, under the same rules as "A demo that is
+also a watched service" above. It gets no row in the demo list. A service that is in the demo list too is stopped and
+started as that demo, so its row turns with it. Every press that did something, or tried to, is written to the journal.
 
 ## The service worker (`GET /sw.js`)
 

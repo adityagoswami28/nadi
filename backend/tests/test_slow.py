@@ -72,7 +72,7 @@ class SystemdTests(unittest.TestCase):
         ok = slow.service_from_props(SPEC, units["docker.service"])
         self.assertEqual(ok, {"key": "docker", "label": "Docker", "what": "Runs things", "scope": "system",
                               "state": "active", "ok": True, "since": 1797218812.0, "mem": 43331584,
-                              "auto_restart": True, "restarts": 0, "stopped_by": None})
+                              "auto_restart": True, "restarts": 0, "stopped_by": None, "can": []})
         ufw = slow.service_from_props(SPEC, units["ufw.service"])
         self.assertTrue(ufw["ok"])
         self.assertIsNone(ufw["mem"])                       # "[not set]"

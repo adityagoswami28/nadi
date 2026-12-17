@@ -767,11 +767,36 @@ def parse_passwd(text):
     return out
 
 
+def service_key(text, uid, watched):
+    """/proc/<pid>/cgroup -> the key of the watched service a process runs in, else None.
+
+    `watched` is {(scope, unit name): key}. Only the unified hierarchy (the `0::` line) is read.
+    A "user" unit counts only below the service manager of `uid`, Nadi's own account, because
+    that is the one Nadi's settings speak of. The file holds group names and nothing private.
+    """
+    for line in (text or "").split("\n"):
+        if line.startswith("0::/"):
+            parts = line[4:].split("/")
+            break
+    else:
+        return None
+    scope = "system"
+    if parts[0] == "user.slice":
+        if parts[1:3] != ["user-%d.slice" % uid, "user@%d.service" % uid]:
+            return None
+        scope, parts = "user", parts[3:]
+    return next((watched[scope, part] for part in parts if (scope, part) in watched), None)
+
+
 class ProcsCollector:
     TOP = 8
 
-    def __init__(self, root):
+    def __init__(self, root, services=(), uid=None):
+        """`services` is the checked `[[services]]` list. `uid` is there for the tests; left out,
+        it is Nadi's own account."""
         self.root = root
+        self.uid = os.getuid() if uid is None else uid
+        self.watched = {(s["scope"], s["unit"]): s["key"] for s in services if s["scope"] != "probe"}
         self.prev = {}        # pid -> (start_ticks, cpu_ticks)
         self.prev_mono = None
         self.owner = {}       # pid -> (start_ticks, user name)
@@ -795,6 +820,11 @@ class ProcsCollector:
         name = self.users.get(uid, str(uid))
         self.owner[pid] = (start, name)
         return name
+
+    def _service(self, pid):
+        if not self.watched:
+            return None
+        return service_key(self.root.all_text("/proc/%d/cgroup" % pid), self.uid, self.watched)
 
     def sample(self, mono):
         r = self.root
@@ -824,7 +854,8 @@ class ProcsCollector:
 
         def item(row):
             pid, name, cpu, mem, start = row
-            return {"pid": pid, "name": name, "user": self._user(pid, start), "cpu_pct": cpu, "mem": mem}
+            return {"pid": pid, "name": name, "user": self._user(pid, start), "service": self._service(pid),
+                    "cpu_pct": cpu, "mem": mem}
 
         by_cpu = sorted((x for x in rows if x[2]), key=lambda x: -x[2])[:self.TOP]
         by_mem = sorted((x for x in rows if x[3] > 0), key=lambda x: -x[3])[:self.TOP]

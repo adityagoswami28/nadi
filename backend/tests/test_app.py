@@ -44,7 +44,7 @@ class SnapshotTests(unittest.TestCase):
         app.tick(True)
         snap = json.loads(app.snapshot_json())
         self.assertEqual(list(snap), SNAPSHOT_KEYS)
-        self.assertEqual(snap["version"], "1.3.0")
+        self.assertEqual(snap["version"], "1.4.0")
         self.assertEqual(snap["host"]["name"], "homelab")
         self.assertEqual(snap["host"]["uptime_s"], 329787)
         self.assertEqual(snap["cpu"]["pct"], 25.0)

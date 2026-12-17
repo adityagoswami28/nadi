@@ -403,7 +403,7 @@ function buildCpu(root) {
       const list = (Array.isArray(st.procs?.by_cpu) ? st.procs.by_cpu : []).filter(Boolean).slice(0, 5);
       if (changed(procsBox, list)) {
         clear(procsBox);
-        if (list.length) procsBox.append(procList(list, "cpu"), h("p", { class: "d-note", text: "100% is one whole thread, so a program using several can pass it." }));
+        if (list.length) procsBox.append(procList(list, "cpu", st.services), h("p", { class: "d-note", text: "100% is one whole thread, so a program using several can pass it." }));
         else procsBox.append(h("p", { class: "row-empty", text: "No list of programs right now." }));
       }
       void isSnapshot;
@@ -477,7 +477,7 @@ function buildMemory(root) {
       const list = (Array.isArray(st.procs?.by_mem) ? st.procs.by_mem : []).filter(Boolean).slice(0, 5);
       if (changed(procsBox, list)) {
         clear(procsBox);
-        procsBox.append(list.length ? procList(list, "mem") : h("p", { class: "row-empty", text: "No list of programs right now." }));
+        procsBox.append(list.length ? procList(list, "mem", st.services) : h("p", { class: "row-empty", text: "No list of programs right now." }));
       }
     },
     onTick: card.onTick,

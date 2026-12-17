@@ -135,7 +135,7 @@ class App:
         self.temps = collect.TempsCollector(root, safe("core_kinds", self.cpu.core_kinds, {}))
         self.net = collect.NetCollector(root)
         self.disk = collect.DiskCollector(root)
-        self.procs = collect.ProcsCollector(root)
+        self.procs = collect.ProcsCollector(root, watch["services"])
 
         self.host = safe("host", lambda: collect.read_host(root), {}) or {}
         if getattr(settings, "name", None):
@@ -153,11 +153,13 @@ class App:
         self.agent = actions.Agent(watch.get("actions") or actions.check_settings(None), store,
                                    port=settings.port, name=getattr(settings, "name", None), watch=watch,
                                    on_event=self.reload_events)
-        # The list of demo servers and its stop button. Without [actions.demos] it holds an
-        # empty list and nothing of it ever runs.
+        # The list of demo servers and its stop button, and the buttons of the watched services.
+        # Without [actions.demos] and without `buttons` nothing of it ever runs.
         self.demos = demos.Demos(watch.get("actions") or actions.check_settings(None), store, root,
                                  port=settings.port, on_event=self.reload_events,
-                                 watched=[s["unit"] for s in watch["services"] if s["scope"] == "user"])
+                                 watched=[s["unit"] for s in watch["services"] if s["scope"] == "user"],
+                                 services=watch["services"])
+        self._services_lock = threading.Lock()      # one services check at a time (_task_services)
         self.events = []
         self.slow_ready = threading.Event()
         self.started_mono = time.monotonic()
@@ -184,7 +186,7 @@ class App:
             "services": [slow.service_from_props(s, None) if s["scope"] != "probe" else
                          {"key": s["key"], "label": s["label"], "what": s.get("what", ""), "scope": "probe",
                           "state": None, "ok": None, "since": None, "mem": None,
-                          "auto_restart": None, "restarts": None, "stopped_by": None}
+                          "auto_restart": None, "restarts": None, "stopped_by": None, "can": []}
                          for s in watch["services"]],
             "doors": [{"key": d["key"], "label": d["label"], "what": d.get("what", ""), "ok": None, "detail": None}
                       for d in watch["doors"]],
@@ -456,7 +458,8 @@ class App:
             "forecast": slw["forecast"],
             "uptime": slw["uptime"],
             "thresholds": self.marks,
-            "actions": {"agent": self.agent.enabled, "demos": self.demos.enabled},
+            "actions": {"agent": self.agent.enabled, "demos": self.demos.enabled,
+                        "services": bool(self.demos.buttons)},
             "demos": self.demos.view(),
             "failed_units": slw["failed_units"],
         }
@@ -563,11 +566,28 @@ class App:
             self._missed("tailscale", False)
         return None
 
+    def act_service(self, key, do, who):
+        """A press on a watched service's button: (http_status, body), as in API.md "Service
+        buttons". The services are looked at again before the answer goes out, so the answer and
+        the next snapshot say the same."""
+        status, body = self.demos.act_service(key, do, who)
+        if status in (200, 409, 502):
+            safe("services", self._task_services)
+        if status == 200:
+            body["service"] = next((s for s in self.slow["services"] if s["key"] == key), None)
+        return status, body
+
     def _task_services(self):
+        # Also called after a press (act_service). One at a time, so that a check which began
+        # before the press can never write its older reading over the newer one.
+        with self._services_lock:
+            return self._look_at_services()
+
+    def _look_at_services(self):
         specs = self.watch["services"]
         props = {}
         gave_up = {}
-        look = self.demos.begin_look() if self.demos.enabled else 0
+        look = self.demos.begin_look() if self.demos.on else 0
         for scope in ("system", "user"):
             units = [s["unit"] for s in specs if s["scope"] == scope]
             props[scope] = slow.systemctl_show(units, user=(scope == "user"))
@@ -593,7 +613,7 @@ class App:
                 self._probe_seen[spec["key"]] = seen
                 out.append({"key": spec["key"], "label": spec["label"], "what": spec.get("what", ""),
                             "scope": "probe", "state": state, "ok": ok, "since": seen[1], "mem": None,
-                            "auto_restart": None, "restarts": None, "stopped_by": None})
+                            "auto_restart": None, "restarts": None, "stopped_by": None, "can": []})
             elif props[spec["scope"]] is None:
                 # systemctl did not answer: keep what we knew, but not for long.
                 out.append(slow.service_from_props(spec, None) if gave_up[spec["scope"]]
@@ -601,11 +621,12 @@ class App:
             else:
                 found = props[spec["scope"]].get(spec["unit"])
                 entry = slow.service_from_props(spec, found)
-                if spec["scope"] == "user" and self.demos.enabled:
+                if spec["scope"] == "user" and self.demos.on:
                     # Demos are units of the user's own service manager. A system unit may have the same name.
                     entry["stopped_by"], late = self.demos.stopped_by(spec["unit"], found, look)
                     if late and entry["ok"] is False:
                         entry, again = was, True        # read before a stop or a start that is over by now
+                    entry["can"] = self.demos.offers(spec, entry)
                 if entry["stopped_by"]:
                     self._doubts.discard("service." + spec["key"])      # meant to be down: no second look
                 elif self._doubt("service." + spec["key"], entry["ok"], was["ok"]):

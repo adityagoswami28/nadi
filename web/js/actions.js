@@ -1,6 +1,7 @@
 // Nadi: what the page can start. Asks GET /api/me whether this visitor may press a button, and
-// sends POST /api/act/agent when they do. See API.md "Actions". The demos (demos.js) send their
-// own request through the same sender, postAction.
+// sends POST /api/act/agent when they do. See API.md "Actions". The buttons of a watched service
+// send POST /api/act/service from here too. The demos (demos.js) send their own request through
+// the same sender, postAction.
 //
 // It also remembers, for as long as the page is open, how each asking went, so the note can
 // show "calling", the thread or the server's sentence even after it was closed and opened again.
@@ -164,13 +165,70 @@ export function askAgent(issueKey) {
   return call;
 }
 
+// ---------------------------------------------------------------- the buttons of a watched service
+
+const SERVICE_SAY = {
+  403: "This device is not allowed to stop or start things here.",
+  404: "Nadi does not watch that service any more.",
+  405: "This Nadi is not set up to stop or start things.",
+  429: "Another stop or start is still under way. Try again in a moment.",
+  other: "That did not work. Nadi's log on the server says why.",
+  network: "The server did not answer. This card will show whether anything changed.",
+  slow: "This is taking long. This card will show whether anything changed.",
+};
+const SERVICE_HOLD_MS = 40000;      // how long the server's answer outweighs an older reading still on its way
+
+const svcActs = new Map();          // service key -> { phase: "working" | "failed", verb, say }
+const svcHolds = new Map();         // service key -> { entry, at }: what the server answered, until a reading agrees
+
+/** What was pressed for this service and how it goes, or null. */
+export function serviceState(key) { return svcActs.get(key) || null; }
+
+/** Forget that a try failed (its note was closed, or another try begins). */
+export function forgetServiceFailure(key) {
+  if (svcActs.get(key)?.phase === "failed") svcActs.delete(key);
+}
+
+/** The services of a reading, with what the server just answered laid over one that does not show it yet. */
+export function withServiceHolds(list) {
+  if (!svcHolds.size) return list;
+  return list.map((svc) => {
+    const hold = svcHolds.get(svc.key);
+    if (!hold) return svc;
+    if ((svc.state === hold.entry.state && svc.since === hold.entry.since) || Date.now() - hold.at > SERVICE_HOLD_MS) {
+      svcHolds.delete(svc.key);
+      return svc;
+    }
+    return hold.entry;
+  });
+}
+
+/** Start, stop or restart one watched service. A press while one is under way does nothing. */
+export async function actOnService(key, verb) {
+  if (svcActs.get(key)?.phase === "working") return;
+  svcActs.set(key, { phase: "working", verb, say: null });
+  tell();
+  const res = await postAction("/api/act/service", { service: key, do: verb }, 40000);
+  const body = res.body;
+  if (res.ok && body?.ok === true) {
+    svcActs.delete(key);
+    if (body.service && body.service.key === key) svcHolds.set(key, { entry: body.service, at: Date.now() });
+  } else {
+    const say = res.failed ? SERVICE_SAY[res.failed] : text(body?.say) || SERVICE_SAY[res.status] || SERVICE_SAY.other;
+    svcActs.set(key, { phase: "failed", verb, say: say.slice(0, 300) });
+    if (body?.error === "not-allowed") askWho();      // who may act has changed since we asked
+  }
+  tell();
+}
+
 // ---------------------------------------------------------------- the promise at the foot of the page
 
 /** One true sentence on what this Nadi does, for what its settings have switched on (snapshot.actions). */
 export function footPromise(actions) {
-  const agent = actions?.agent === true, demos = actions?.demos === true;
-  if (agent && demos) return "It looks, and only when you tell it to does it ask an agent, or stop or start a demo.";
-  if (demos) return "It looks, and stops or starts a demo only when you tell it to.";
+  const agent = actions?.agent === true;
+  const things = [actions?.demos === true && "a demo", actions?.services === true && "a service"].filter(Boolean).join(" or ");
+  if (agent && things) return `It looks, and only when you tell it to does it ask an agent, or stop or start ${things}.`;
+  if (things) return `It looks, and stops or starts ${things} only when you tell it to.`;
   if (agent) return "It only looks, and asks an agent to look closer when you tell it to.";
   return "It only looks, it never changes anything.";
 }

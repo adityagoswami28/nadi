@@ -73,6 +73,7 @@ const ICONS = {
   // --- demos: one started in a terminal, and the two things a button there does
   terminal: `<g ${A}><rect x="3.2" y="5.2" width="17.6" height="13.6" rx="2.6"/><path d="M7.4 9.800l2.800 2.200-2.800 2.200M12.800 14.600h3.800"/></g>`,
   stop: `<g ${A}><rect x="6.2" y="6.2" width="11.6" height="11.6" rx="2.8"/></g>`,
+  restart: `<g ${A}><path d="M18.900 13.400a7 7 0 1 1-1.700-6.100l1.900 1.900"/><path d="M19.300 4.900v4.400h-4.400"/></g>`,
   start: `<g ${A}><path d="M8.400 5.600c3.400 1.900 6.600 4 9.600 6.400-3 2.400-6.200 4.500-9.600 6.400z"/></g>`,
 };
 

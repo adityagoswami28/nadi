@@ -9,7 +9,7 @@ import { $, $$, h, clear, changed, setText } from "./dom.js";
 import { isNum, num, bytes, duration, when, ago, clock, dayHeading, dayDiff, dateLong, prettyHost } from "./format.js";
 import { icon, levelIcon, hasIcon } from "./icons.js";
 import { bindNote, issueModel, rowId } from "./note.js";
-import { safeLink, footPromise } from "./actions.js";
+import { safeLink, footPromise, onActions, withServiceHolds } from "./actions.js";
 
 const nowS = () => Date.now() / 1000;
 const minute = () => Math.floor(Date.now() / 60000);
@@ -94,7 +94,7 @@ function lampArt(lit) {
 
 function renderServices(st) {
   const list = $("#services-list");
-  const svcs = (Array.isArray(st.services) ? st.services : []).filter(Boolean);
+  const svcs = withServiceHolds((Array.isArray(st.services) ? st.services : []).filter(Boolean));
   const okCount = svcs.filter((x) => x.ok === true).length;
   setText($("#services-count"), svcs.length ? `${okCount} of ${svcs.length} running` : "");
   $("#services-count").dataset.level = svcs.some((x) => x.ok !== true && !stopperOf(x)) ? "warn" : "ok";
@@ -117,13 +117,13 @@ function renderServices(st) {
       art.setAttribute("data-note-aim", "");
       const btn = h("button", {
         type: "button", class: "lamp-btn",
-        dataset: { noteKey: "row:" + (key || "lamp." + (svc.key || name)) },
+        dataset: { noteKey: "row:service." + (svc.key || name) },      // the same up or down: an open note stays through a start
         "aria-label": `${name}: ${word.toLowerCase()}.`,
       },
         art,
         h("span", { class: "lamp-name", text: name }),
         ok ? null : h("span", { class: "lamp-state" }, stopper ? icon("stop", "lvl lvl-unknown") : levelIcon(lvl), h("span", { text: word })));
-      bindNote(btn, () => {
+      const words = () => {
         const issue = key ? issueModel(key, { more: false }) : null;
         if (issue) return issue;
         const base = { since: null, next: null, selfHeals: null, issueKey: null, thread: null, more: null };
@@ -138,7 +138,10 @@ function renderServices(st) {
         return { ...base, level: ok ? "ok" : "info", kicker: word, title: name,
           detail: [svc.what ? sentenceOf(svc.what) : null, uses].filter(Boolean).join(" ") || null,
           since: isNum(svc.since) ? svc.since : null };
-      });
+      };
+      // what can be done to it now, for the services that have buttons; the others have the words alone
+      const service = svc.key ? { key: svc.key, name, can: Array.isArray(svc.can) ? svc.can : [] } : null;
+      bindNote(btn, () => ({ ...words(), service }));
       list.append(h("li", { class: "lamp" + (key ? " has-note" : ""), id: key ? rowId(key) : null, dataset: { level: lvl, lit: String(ok) } }, btn));
     }
   });
@@ -483,7 +486,7 @@ function renderBusy(st) {
     box.append(h("p", { class: "row-empty", text: "No list of programs right now." }));
     return;
   }
-  box.append(procList(list, busyBy));
+  box.append(procList(list, busyBy, st.services));
   const notes = [];
   if (isNum(procs.count)) notes.push(`${num(procs.count)} programs are running in all.`);
   if (busyBy === "cpu") notes.push("100% is one whole thread, so a program using several can pass it.");
@@ -500,16 +503,24 @@ function whoRuns(p) {
   return user;
 }
 
+/** The watched service a program belongs to, in the words of the settings file. Two programs can share one name. */
+function partOf(p, services) {
+  const svc = p.service && Array.isArray(services) ? services.find((s) => s && s.key === p.service) : null;
+  return svc ? [svc.label, svc.what].filter(Boolean).join(" · ") : "";
+}
+
 /** Ranked bars for programs: one hue, largest first, value at the end of the row. Used here and in the detail views. */
-export function procList(list, by) {
+export function procList(list, by, services) {
   const vals = list.map((p) => (by === "cpu" ? p.cpu_pct : p.mem)).map((v) => (isNum(v) ? v : 0));
   const top = Math.max(...vals, by === "cpu" ? 25 : 1);
   const ol = h("ol", { class: "procs" });
   list.forEach((p, i) => {
     const v = vals[i];
+    const part = partOf(p, services);
     ol.append(h("li", { class: "proc" },
       h("span", { class: "proc-name" }, h("span", { class: "proc-cmd", text: p.name || "unnamed" }), whoRuns(p) ? h("span", { class: "proc-user", text: whoRuns(p) }) : null),
       h("span", { class: "proc-val", text: by === "cpu" ? (isNum(p.cpu_pct) ? num(p.cpu_pct, 1) + "%" : "no reading") : bytes(p.mem) || "no reading" }),
+      part ? h("span", { class: "proc-part", text: part }) : null,
       h("span", { class: "proc-bar", "aria-hidden": "true" }, h("i", { style: { width: Math.max(0.5, (v / top) * 100).toFixed(1) + "%" } }))));
   });
   return ol;
@@ -555,6 +566,7 @@ export function initSections() {
     for (const b of $$("[data-busy]", seg)) b.setAttribute("aria-pressed", String(b === btn));
     if (lastState) renderBusy(lastState);
   });
+  onActions(() => { if (lastState) renderServices(lastState); });      // a service's button got its answer
 }
 
 let lastState = null;

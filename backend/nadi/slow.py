@@ -136,8 +136,8 @@ def restart_count(props):
 
 
 def service_from_props(spec, props):
-    """One entry of the API's `services` list from a unit's properties. `stopped_by` is filled
-    in by the caller, which knows what was stopped through Nadi."""
+    """One entry of the API's `services` list from a unit's properties. `stopped_by` and `can`
+    are filled in by the caller, which knows what was stopped through Nadi and what it may do."""
     state = props.get("ActiveState") if props else None
     if props and props.get("LoadState") == "not-found":
         state = "missing"
@@ -157,7 +157,7 @@ def service_from_props(spec, props):
     return {"key": spec["key"], "label": spec["label"], "what": spec.get("what", ""),
             "scope": spec["scope"], "state": state, "ok": ok, "since": since, "mem": mem,
             "auto_restart": auto_restart(props), "restarts": restart_count(props),
-            "stopped_by": None}
+            "stopped_by": None, "can": []}
 
 
 def job_from_props(spec, timer, service, known=None):

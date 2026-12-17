@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Turns the recorded demo (the big master file) into what the README uses, in docs/media/:
+# Turns the recorded demo (the big master file) into the small files the README used until version 1.4, in docs/media/:
 #
 #   nadi-demo.mp4           the film: 1920x1080, H.264, no sound, under 10 MB
 #                           (10 MB is the most GitHub takes when a video is dropped into a README)

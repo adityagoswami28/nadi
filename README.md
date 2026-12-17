@@ -2,9 +2,9 @@
 
 A health page for a home Linux server. It reads. If you switch them on, it can also do three things: ask a coding agent to look into something that failed, stop a demo server you left running, and start, stop or restart a service you named. *Nadi* (नाड़ी) is Sanskrit for pulse.
 
-https://github.com/user-attachments/assets/5d45339b-5b28-4de9-a22d-75049672bb41
+https://github.com/user-attachments/assets/25280867-308f-44ad-ba14-9ad3bca25c77
 
-A 38-second look at the page, without sound. Every reading in it is made up: it is the real page, fed with invented data. The same film as a file: [`docs/media/nadi-demo.mp4`](docs/media/nadi-demo.mp4). It was filmed with version 1.0, so the note, the outlook, the record and today's layout are not in it.
+A 48-second look at Nadi on a laptop and a phone, with music. The desk is a 3D scene. Both screens show the real page, fed with invented data. The same film as a file: [`docs/media/nadi-film.mp4`](docs/media/nadi-film.mp4). It was filmed with version 1.3, so the start, stop and restart buttons in a watched service's note are not in it.
 
 ## What you see
 
@@ -355,7 +355,7 @@ The tests need nothing but Python 3.11 or newer. Fixture files stand in for `/pr
 
 - **Mock server**: `python3 dev/mock_server.py --port 10810 --scenario calm` serves the real page with made-up readings. With `--proxy http://100.64.0.10:10800` it serves your working copy of the page against the readings of a running Nadi instead. The top of the file lists the switches for the parts that are off by default, such as who is asking and how the agent answers.
 - **Screenshots**: `dev/shots.mjs` photographs every view on a phone, a tablet and a desktop, in light and dark, for every mock scenario, and fails when the page logs an error. It needs Node and `playwright-core`, installed outside the repo; the top of the file says how.
-- **The films**: the clip at the top of this page is recorded frame by frame from the real page, with made-up data. Its script is in `dev/demo/`; the recorder it shares with a vertical trailer is in `dev/trailer/`. [dev/trailer/README.md](dev/trailer/README.md) explains both.
+- **The films**: the desk in the clip at the top of this page is rendered in Blender. What its two screens show is recorded frame by frame from the real page, with made-up data. The recorder behind an earlier clip and a vertical trailer is in `dev/trailer/`, and the earlier clip's script is in `dev/demo/`. [dev/trailer/README.md](dev/trailer/README.md) explains both.
 
 To change what the backend sends, change [API.md](API.md) first, then the code.
 

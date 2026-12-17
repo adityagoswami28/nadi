@@ -4,7 +4,7 @@ Two short films of Nadi are made here, both from the real page in `web/` and bot
 
 | Film | Shape | Where its script is | What it is for |
 |---|---|---|---|
-| Demo | 16:9, 1920×1080, 38 s, silent | `dev/demo/stage.js` | The video at the top of the README: a calm walk through the page with a pointer |
+| Demo | 16:9, 1920×1080, 38 s, silent | `dev/demo/stage.js` | The video at the top of the README until version 1.4: a calm walk through the page with a pointer |
 | Trailer | 9:16, 1080×1920, 30 s, with sound | `dev/trailer/stage.js` | A vertical clip for social media |
 
 ## How it works
@@ -20,7 +20,7 @@ every frame is drawn on its own, so a run always gives the same film.
 | `build_data.py` → `demo-data.json` | The made-up server itself (names, services, history), built from `dev/mock_server.py` |
 | `stage.html`, `stage.js` | The trailer: camera, words, timing |
 | `../demo/stage.html`, `../demo/stage.js` | The demo: camera, pointer, clicks, words, timing |
-| `../demo/finish.sh` | Makes the README's files from the recorded demo |
+| `../demo/finish.sh` | Makes the small files in `docs/media/` from the recorded demo |
 | `audio.py` | The trailer's soundtrack, made from sine waves and noise |
 
 No real server is contacted at any point.
@@ -33,7 +33,7 @@ No real server is contacted at any point.
 - For the demo's looping preview: `img2webp` and `webpmux` (the `webp` package)
 - For the trailer's sound: Python 3 with numpy
 
-## The demo (README video)
+## The demo (the earlier README video)
 
 ```sh
 node dev/trailer/record.mjs --film demo --pw ~/pw --crf 12 --out dev/trailer/out/nadi-demo-master.mp4   # about 6 minutes

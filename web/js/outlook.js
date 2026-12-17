@@ -1,5 +1,6 @@
 // Nadi: the outlook and the record. Where the disk and the battery are heading (snapshot.forecast)
-// and when the server was awake (snapshot.uptime): the "record" section and its 30 day strip.
+// and when the server was awake (snapshot.uptime): the "Uptime" tile among the vitals, and the record
+// with its 30 day strip, which the tile opens as a detail view (detail.js mounts it with mountRecord).
 // See API.md "forecast" and "uptime".
 //
 // The outlook is words first: diskOutlook() and batteryOutlook() turn the forecast into the sentences
@@ -150,7 +151,8 @@ const SLOTS = 30;                 // the strip always spans 30 days, so a mark m
 const SHORT_LIST = 3;             // gaps listed before "Show all"
 const NOTE_ROOM = 10;             // empty slots needed before the strip says when the record began
 
-let sec, countEl, card, figEl, numEl, sayEl, saySr, sinceEl, strip, begin, axis, summary, outBox;
+let card, countEl, figEl, numEl, sayEl, saySr, sinceEl, strip, begin, axis, summary, outBox;
+let tile, tileNum, tileUnit, tileSay, mini;
 let listOpen = false;
 let unbind = [];                  // undo the notes of the days that were replaced
 
@@ -408,11 +410,26 @@ function onStripKey(e) {
 
 /** Once, at start. */
 export function initOutlook() {
-  sec = $("#sec-record");
-  card = $("#record");
-  countEl = $("#record-count");
-  if (!sec || !card) return;
+  tile = $("#record-tile");
+  if (!tile) return;
+  tileNum = $("#record-num");
+  tileUnit = $("#record-unit");
+  tileSay = $("#record-say");
+  mini = $("#record-mini");
+  tile.append(h("span", { class: "tile-go", "aria-hidden": "true" }, icon("chevron")));
 
+  buildRecord();
+}
+
+/**
+ * The record itself: built once and kept. The tile's detail view shows it (mountRecord), and it goes
+ * on following the readings while nobody looks. Asked for early (a page that opens on #/uptime), it
+ * is built then.
+ */
+function buildRecord() {
+  if (card) return;
+  card = h("div", { class: "record" });
+  countEl = h("p", { class: "rec-count" });
   numEl = h("span", { class: "rec-num" });
   figEl = h("p", { class: "rec-fig" }, numEl, h("span", { class: "rec-unit", text: "%" }));
   // the figure and the words beside it are one sentence; a screen reader gets it as one
@@ -420,7 +437,7 @@ export function initOutlook() {
   sayEl = h("p", { class: "rec-say", "aria-hidden": "true" });
   saySr = h("p", { class: "sr-only" });
   sinceEl = h("p", { class: "rec-since" });
-  const top = h("div", { class: "rec-top" }, figEl, sayEl, saySr, sinceEl);
+  const top = h("div", { class: "rec-top" }, figEl, sayEl, saySr, sinceEl, countEl);
 
   begin = h("p", { class: "rec-begin", hidden: true }, h("span"));
   strip = h("div", {
@@ -432,16 +449,32 @@ export function initOutlook() {
   summary = h("p", { class: "sr-only" });
   outBox = h("div", { class: "rec-outages" });
   card.append(top, h("div", { class: "rec-days" }, strip, axis, summary), outBox);
+}
 
+/** The record, for the detail view of the Uptime tile. Returns how to take it out again. */
+export function mountRecord(root) {
+  buildRecord();
+  root.append(card);
+  return () => card.remove();
+}
+
+/** The tile's small picture of the strip: the same thirty places, without the notes. */
+function buildMini(days) {
+  clear(mini);
+  for (const d of days) {
+    const off = d.down >= 1 ? Math.max(14, (d.down / DAY) * 100) : 0;
+    mini.append(h("i", { class: "rec-mini-day", style: { gridColumn: String(d.slot) } },
+      off ? h("i", { class: "rec-off", style: { height: Math.min(100, off).toFixed(1) + "%" } }) : null));
+  }
 }
 
 /** On every full snapshot. */
 export function renderOutlook(st) {
-  if (!sec || !card) return;
+  if (!tile || !card) return;
   const up = st?.uptime;
   const now = isNum(st?.ts) ? st.ts : Date.now() / 1000;
   const days = readDays(up, now);
-  sec.hidden = !days.length;                 // no record yet: the section is not there at all
+  tile.hidden = !days.length;                // no record yet: the tile is not there at all
   if (!days.length) return;
 
   const tz = typeof st.host?.tz === "string" && st.host.tz ? st.host.tz : null;
@@ -464,7 +497,16 @@ export function renderOutlook(st) {
 
   // ---- the count beside the heading: outages inside the days shown
   const inStrip = outages.filter((o) => o.kind !== "blind" && (isNum(o.end) ? o.end : now) > days[0].day).length;
-  setText(countEl, inStrip === 0 ? "No outages" : inStrip === 1 ? "1 outage" : `${inStrip} outages`);
+  const count = inStrip === 0 ? "No outages" : inStrip === 1 ? "1 outage" : `${inStrip} outages`;
+  setText(countEl, count + ".");
+
+  // ---- the tile: the same figure and sentence, and the strip in small
+  setText(tileNum, share === null ? "··" : num(share, share >= 100 ? 0 : 2));
+  setText(tileUnit, share === null ? "" : "%");
+  const said = share === null ? "The record has just begun." : `Awake over ${over}.`;
+  setText(tileSay, `${said} ${count}.`);
+  tile.setAttribute("aria-label", `Uptime: ${share === null ? "the record has just begun" : `awake ${num(share, 2)} percent of ${over}`}. ${count}. Open the record.`);
+  if (changed(mini, up.days)) buildMini(days);
 
   // ---- the strip and the list, each rebuilt only when its own data changed
   // (the signature is the server's own data: a day that is still running must not rebuild the strip

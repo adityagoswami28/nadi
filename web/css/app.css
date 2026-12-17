@@ -283,6 +283,9 @@ html[data-theme="dark"] .hero-sky {
 .orb-mood { position: absolute; inset: 0; }
 .orb-breath, .orb-face { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .orb-breath { will-change: transform; }
+/* The number gets a layer of its own as well. Inside a scrolling room on a phone, iOS Safari
+   otherwise paints it underneath the breathing layer, and the number is gone. */
+.orb-face { transform: translateZ(0); }
 .orb-hit { position: absolute; inset: 12%; border-radius: 50%; pointer-events: auto; cursor: pointer; touch-action: manipulation; }
 
 .aura-stop-0 { stop-color: var(--mood); stop-opacity: 0; }
@@ -457,6 +460,9 @@ a.issue:active { transform: scale(.985); }
 .tile-viz.is-spark { padding-top: 8px; }
 .tile[data-level="watch"], .tile[data-level="warn"], .tile[data-level="crit"] { border-color: color-mix(in srgb, var(--lv) 50%, var(--line)); }
 html:not([data-ready]) .tile { opacity: .62; }
+/* the uptime tile: two tiles wide, its thirty days where another tile has its meter */
+.tile-record { grid-column: span 2; }
+.tile-record .tile-sub { white-space: normal; }
 
 /* ------------------------------------------------------------------ meters, sparklines */
 .meter {
@@ -481,10 +487,23 @@ html:not([data-ready]) .tile { opacity: .62; }
 .spark-dot-2 { fill: var(--s2); }
 
 /* ------------------------------------------------------------------ sections */
-.sections { display: flex; flex-direction: column; }
+/* One column where the page is narrow, in the order of the page. From a tablet up the sections stand
+   in two columns, each a stack of its own (see the breakpoints at the end): what runs, the shared
+   folders and the journal on the left; the night shift, the demos and the busy programs on the
+   right; the ways in across the foot. A stack leaves no hole beside a taller neighbour, and the
+   journal, the one list that can be longer or shorter, ends its column level with the other
+   (fitJournal in sections.js). */
+.sections { display: grid; grid-template-columns: minmax(0, 1fr); }
 .sections-col { display: contents; }
-#sec-services { order: 1; } #sec-doors { order: 2; } #sec-night { order: 3; }
-#sec-journal { order: 4; } #sec-busy { order: 5; } #sec-machine { order: 6; }
+/* on one column the two stacks are dealt back into the order of the page */
+#sec-services { order: 1; }
+#sec-night { order: 2; }
+#sec-shares { order: 3; }
+#sec-demos { order: 4; }
+#sec-journal { order: 5; }
+#sec-busy { order: 6; }
+#sec-machine { order: 7; }
+#sec-doors { order: 8; }
 
 .sec { margin-top: 48px; min-width: 0; }
 /* the little picture, then the kicker with the count beside it, then the title on a line of its own,
@@ -503,6 +522,22 @@ html:not([data-ready]) .tile { opacity: .62; }
 .sec-count { grid-area: count; font-size: 13px; line-height: 1.1; color: var(--ink-2); white-space: nowrap; }
 .sec-count[data-level="warn"], .sec-count[data-level="crit"] { color: var(--lv); font-weight: 650; }
 
+/* a section that folds to its heading: the whole heading is the button, the chevron shows which way */
+.sec-fold .sec-head { position: relative; }
+.fold-btn { position: absolute; inset: -6px -8px; border-radius: var(--r-small); display: grid; justify-items: end; align-items: center; padding-right: 8px; }
+.fold-sign { display: inline-flex; font-size: 18px; color: var(--ink-2); transform: rotate(90deg); transition: transform var(--t-base) var(--ease-out); }
+.sec-fold.is-open .fold-sign { transform: rotate(-90deg); }
+.sec-fold.is-part .fold-sign { transform: rotate(90deg); }
+.machine-row[hidden] { display: none; }
+.sec-fold .sec-head { margin-bottom: 0; }
+.sec-fold.is-open .sec-head { margin-bottom: 14px; }
+.sec-fold:not(.is-open) > .machine { display: none; }
+/* in a folding heading the brief is the long part (a machine's full name): the kicker keeps its line,
+   and the brief takes the room that is left and ends in an ellipsis when that is not enough */
+.sec-fold .sec-head { grid-template-columns: auto auto minmax(0, 1fr); }
+.fold-brief { min-width: 0; padding-right: 26px; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+.sec-fold.is-open .fold-brief { visibility: hidden; }
+
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-card); box-shadow: var(--shadow); }
 .rows > .row + .row { border-top: 1px solid var(--line); }
 .row { display: flex; gap: 12px; padding: 14px 16px; }
@@ -519,6 +554,28 @@ html:not([data-ready]) .tile { opacity: .62; }
   color: var(--lv); background: color-mix(in srgb, var(--lv) 12%, transparent);
 }
 .pill-ok { --lv: var(--ok); } .pill-warn { --lv: var(--warn); } .pill-unknown { --lv: var(--ink-2); }
+
+/* what is running: a shelf of lamps, lit while the service runs */
+.lamps { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); padding: 8px 6px; }
+.lamps > .row-empty { grid-column: 1 / -1; padding: 8px 10px 6px; }
+.lamp { display: flex; min-width: 0; }
+.lamp-btn {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 2px;
+  min-height: 92px; padding: 10px 6px 10px; border-radius: 14px; text-align: center;
+  transition: background-color var(--t-quick) var(--ease-out);
+}
+@media (hover: hover) { .lamp-btn:hover { background: var(--wash); } }
+.lamp-btn:active, .lamp-btn[aria-expanded="true"] { background: var(--wash); }
+.lamp-art { width: 40px; height: 38px; color: var(--ink); }
+.lamp-dab { fill: color-mix(in srgb, var(--watch-fill) 46%, transparent); }
+.lamp[data-lit="false"] .lamp-art { color: var(--ink-3); }
+.lamp[data-level="warn"] .lamp-art { color: var(--warn); }
+.lamp-name { max-width: 100%; margin-top: 3px; font-weight: 600; font-size: 14px; line-height: 1.25; overflow-wrap: anywhere; text-wrap: balance; }
+.lamp[data-lit="false"] .lamp-name { color: var(--ink-2); }
+.lamp[data-level="warn"] .lamp-name { color: var(--ink); }
+.lamp-state { display: inline-flex; align-items: center; gap: 4px; margin-top: 2px; font: 650 12px/1.2 var(--font-sans); letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); }
+.lamp[data-level="warn"] .lamp-state { color: var(--warn); }
+.lamp-state .ico { font-size: 15px; }
 
 /* ways in */
 .doors { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -542,16 +599,41 @@ html:not([data-ready]) .tile { opacity: .62; }
 .doors-note { display: flex; gap: 10px; align-items: flex-start; margin-top: 14px; font-size: 13.5px; line-height: 1.4; color: var(--ink-2); }
 .doors-note-icon { font-size: 20px; flex: none; margin-top: -1px; }
 
-/* night shift */
-.job-line { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 17px; color: var(--ink-3); }
-.job-track { position: relative; flex: 1; height: 2px; border-radius: 1px; background: var(--line-2); }
-.job-now {
-  position: absolute; top: 50%; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%;
-  background: var(--s1); box-shadow: 0 0 0 3px var(--card);
-}
-.job-labels { display: flex; justify-content: space-between; gap: 12px; margin-top: 5px; font-size: 12.5px; line-height: 1.3; color: var(--ink-2); }
-.job-label-next { text-align: right; }
-.job[data-level="watch"] .job-label-last { color: var(--watch); font-weight: 650; }
+/* night shift: one chart for all the jobs. A day back and a day ahead, now in the middle. */
+/* The names take the width the axis can spare: its three words need about 160 px. Measured on the
+   card itself (cqw), so a narrow column beside the lotus is treated like a narrow phone. */
+.night { container-type: inline-size; --name-w: min(148px, 100cqw - 172px, max(38cqw, 118px)); padding: 14px 16px 12px; }
+.night > .row-empty { padding: 2px 0; }
+.night-say { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 15.5px; line-height: 1.4; font-weight: 550; }
+.night-bad { display: inline-flex; align-items: center; gap: 6px; color: var(--watch); font-weight: 650; }
+.night-bad .ico { font-size: 17px; }
+/* the first lines of room at the top are for the small moons that name the shaded hours */
+.night-chart { position: relative; margin-top: 10px; padding-top: 14px; }
+.night-ground { position: absolute; left: var(--name-w); right: 9px; top: 0; bottom: 22px; pointer-events: none; }
+.night-band { position: absolute; top: 0; bottom: 0; border-radius: 6px; background: var(--wash); color: var(--ink-3); font-size: 13px; overflow: hidden; }
+.night-band .ico { position: absolute; top: 4px; left: 5px; }
+.night-now { position: absolute; left: 50%; top: -3px; bottom: -3px; width: 1.5px; margin-left: -.75px; border-radius: 1px; background: var(--s1); }
+.lanes { position: relative; }
+.lane-btn { display: grid; grid-template-columns: var(--name-w) minmax(0, 1fr); align-items: center; width: 100%; min-height: 44px; padding-right: 9px; border-radius: 10px; text-align: left; }
+@media (hover: hover) { .lane-btn:hover .lane-name { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; } }
+/* a long name goes onto a second line before it is cut */
+.lane-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; padding-right: 10px; font-weight: 600; font-size: 14px; line-height: 1.25; overflow: hidden; overflow-wrap: anywhere; }
+.lane-track { position: relative; height: 44px; }
+.lane-track::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--line-2); }
+/* a mark is a point on its lane; what it shows is centred on that point (by hand: a grid of no size
+   centres its children differently from one engine to the next) */
+.lane-mark { position: absolute; top: 50%; width: 0; height: 0; }
+.lane-mark > .ico:not(.lane-far), .lane-mark > .lane-ring { position: absolute; left: 0; top: 0; transform: translate(-50%, -50%); }
+.lane-last .ico { font-size: 17px; border-radius: 50%; background: var(--card); box-shadow: 0 0 0 2px var(--card); }
+.lane-ring { display: block; width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--ink-2); background: var(--card); box-shadow: 0 0 0 2px var(--card); }
+.lane-mark .lane-far { position: absolute; top: -5.5px; font-size: 11px; color: var(--ink-3); background: none; box-shadow: none; }
+.lane-last .lane-far { right: 9px; transform: rotate(180deg); }
+.lane-next .lane-far { left: 7px; }
+.lane[data-level="watch"] .lane-name { color: var(--watch); font-weight: 650; }
+.night-axis { display: flex; justify-content: space-between; margin-left: var(--name-w); margin-right: 9px; height: 22px; padding-top: 7px; font-size: 12.5px; line-height: 1.2; color: var(--ink-2); position: relative; }
+.night-axis-now { position: absolute; left: 50%; transform: translateX(-50%); color: var(--ink); font-weight: 650; }
+.night-next { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding-top: 11px; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.4; color: var(--ink); }
+.night-next .ico { font-size: 17px; color: var(--ink-2); flex: none; }
 .updates { display: flex; gap: 12px; padding: 14px 16px; margin-top: 12px; }
 .updates[data-level="watch"] { border-color: color-mix(in srgb, var(--watch) 45%, var(--line)); }
 
@@ -572,6 +654,7 @@ html:not([data-ready]) .tile { opacity: .62; }
 }
 .entry-text { padding-top: 4px; min-width: 0; }
 .entry-title { font-weight: 600; font-size: 15px; line-height: 1.35; }
+.entry-tail { white-space: nowrap; }      /* the last word and the level's icon: one piece, on one line */
 .entry-level { display: inline-block; vertical-align: -2px; margin-left: 6px; font-size: 15px; }
 .entry-detail { font-size: 13.5px; line-height: 1.4; color: var(--ink-2); margin-top: 1px; }
 .journal-empty { font: italic 400 16px/1.4 var(--font-serif); color: var(--ink-2); padding: 6px 0; }
@@ -865,17 +948,28 @@ html[data-theme="dark"] .chart-tip { background: #252a52; }
   .lotus-wrap { width: min(42vw, 340px); }
   .orb-text { font-size: 15px; }
   .ring-legend { margin-top: 2px; }
-  .verdict-block { margin-top: 0; }
+  /* --hold: the verdict keeps its place when the machine is opened by hand under the lotus (main.js) */
+  .verdict-block { margin-top: 0; position: relative; top: var(--hold, 0px); }
   .verdict-meta { justify-content: flex-start; }
   .verdict-headline { margin-top: 12px; }
   .verdict-summary { margin: 14px 0 0; max-width: 34ch; font-size: 18px; }
   .vitals { margin-top: 34px; }
   .verdict-headline { font-size: clamp(3.4rem, 7.4vw, 4.4rem); }
-  .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
   .tile { min-height: 164px; padding: 16px 16px 14px; }
   .tile-value { font-size: 38px; }
-  .sections { flex-direction: row; gap: 32px; align-items: flex-start; }
-  .sections-col { display: block; flex: 1; min-width: 0; }
+  /* the machine, under the lotus: here in the lotus's own cell, on a desktop below the issues */
+  .hero-extra { text-align: left; }
+  #lotus-extra { align-self: stretch; }
+  .hero-extra .sec { margin-top: 18px; }
+  .hero-extra .sec-title { font-size: 23px; }
+  .hero-extra .sec-art, .hero-extra .art { width: 40px; height: 40px; }
+  .hero-extra .sec-fold.is-open .sec-head { margin-bottom: 10px; }
+  .hero-extra .machine-row { grid-template-columns: 104px 1fr; padding: 4.5px 0; font-size: 14px; }
+  .sections { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; align-items: start; }
+  .sections-col { display: flex; flex-direction: column; min-width: 0; }
+  #sec-doors { grid-column: 1 / -1; }
+  .doors { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .sheet { border-radius: 28px 28px 0 0; }
   .facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .thread-grid, .cores { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -885,7 +979,7 @@ html[data-theme="dark"] .chart-tip { background: #252a52; }
 @media (min-width: 1024px) {
   .layout { display: grid; grid-template-columns: minmax(340px, 392px) minmax(0, 1fr); column-gap: 56px; max-width: 1320px; align-items: start; }
   .topbar-in { padding-left: calc(var(--pad) + var(--safe-l)); padding-right: calc(24px + var(--safe-r)); }
-  .hero { display: block; position: sticky; top: 56px; text-align: center; padding: 8px 0 24px; }
+  .hero { display: block; position: sticky; top: 56px; text-align: center; padding: 8px 0 12px; }
   .hero-sky { left: 50%; }
   .greeting { margin-bottom: 4px; }
   /* the lotus shrinks on a short window, so the whole column (flower and verdict) stays in view while the right side scrolls */
@@ -894,18 +988,12 @@ html[data-theme="dark"] .chart-tip { background: #252a52; }
   .verdict-meta { justify-content: center; }
   .verdict-headline { font-size: 3.5rem; margin-top: 10px; }
   .verdict-summary { margin: 12px auto 0; font-size: 17px; max-width: 31ch; }
-  .hero-extra { text-align: left; }
-  .hero-extra .sec { margin-top: 30px; }
-  .hero-extra .sec-title { font-size: 23px; }
-  .hero-extra .sec-art, .hero-extra .art { width: 40px; height: 40px; }
-  .hero-extra .door { padding: 12px; gap: 6px; }
-  .hero-extra .door-what { display: none; }
-  .hero-extra .door-art { width: 36px; height: 43px; }
   .vitals { margin-top: 20px; }
-  .content .sec:first-child { margin-top: 44px; }
+  .content .sections-col:first-child > .sec:first-child { margin-top: 44px; }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .sections { flex-direction: column; gap: 0; align-items: stretch; }
+  .sections { grid-template-columns: minmax(0, 1fr); }
   .sections-col { display: contents; }
+  .doors { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .thread-grid, .cores { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
@@ -919,10 +1007,13 @@ html[data-theme="dark"] .chart-tip { background: #252a52; }
   .sheet-body { padding: 22px 32px 40px; }
   .sheet::backdrop { background: color-mix(in srgb, var(--backdrop) 55%, transparent); }
 }
-@media (min-width: 1200px) {
-  .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .sections { flex-direction: row; gap: 32px; align-items: flex-start; }
-  .sections-col { display: block; flex: 1; min-width: 0; }
+/* a desktop wide enough for two columns of sections beside the lotus; a tablet on its side is (1180 px) */
+@media (min-width: 1180px) {
+  .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .sections { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sections-col { display: flex; }
+  .content .sections-col > .sec:first-child { margin-top: 44px; }
+  .doors { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @media (min-width: 1280px) {
   .layout { column-gap: 72px; }

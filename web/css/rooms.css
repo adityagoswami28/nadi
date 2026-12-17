@@ -1,0 +1,90 @@
+/* Nadi: rooms. Below 768 px the page is four short screens side by side instead of one long
+   scroll: Pulse, Running, Journal, Doors. A swipe sideways or a tab at the thumb moves between
+   them (js/rooms.js carries the sections in and keeps the tabs in step).
+
+   Everything here is for a phone and waits for `html.has-rooms`, which the script sets once the
+   sections stand in their rooms: without the script, and on any wider screen, the page is the
+   long page of app.css, untouched. Uses the tokens of app.css and motion.css; see docs/design.md. */
+
+@media (max-width: 767px) {
+  /* ---------------------------------------------------------------- the frame
+     The page itself no longer scrolls: the top bar, the room that shows, the tabs. */
+  html.has-rooms { height: 100%; overflow: hidden; overscroll-behavior: none; scroll-padding-top: 0; }
+  html.has-rooms body { display: flex; flex-direction: column; height: 100dvh; min-height: 0; overflow: hidden; }
+  html.has-rooms .topbar { position: relative; flex: none; }
+  html.has-rooms .layout { flex: 1 1 0; min-height: 0; max-width: none; width: 100%; margin: 0; padding: 0; display: flex; }
+  html.has-rooms .content { display: none; }
+
+  /* ---------------------------------------------------------------- the pager
+     The browser's own: a row of rooms that snaps, one room for each screen width. */
+  .rooms {
+    flex: 1 1 auto; min-width: 0; display: flex;
+    overflow-x: auto; overflow-y: hidden;
+    scroll-snap-type: x mandatory; overscroll-behavior-x: contain;
+    scrollbar-width: none; -webkit-overflow-scrolling: touch;
+  }
+  .rooms::-webkit-scrollbar { display: none; }
+  .room {
+    position: relative; flex: 0 0 100%; min-width: 0; height: 100%;
+    overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch;
+    scroll-snap-align: start; scroll-snap-stop: always;
+    scroll-padding: 12px 0;
+    /* the same measure as the long page: its padding, and never wider than 600 px of words */
+    padding: 0 max(calc(var(--pad) + var(--safe-r)), calc((100% - 600px) / 2)) 32px max(calc(var(--pad) + var(--safe-l)), calc((100% - 600px) / 2));
+  }
+  /* a room starts close under the top bar: the first section it shows needs no air above it */
+  .room > .sec:nth-child(1 of :not([hidden])) { margin-top: 20px; }
+  /* as on the long page, nothing under the hero is shown before the first reading */
+  html:not([data-ready]) .room > .sec { visibility: hidden; }
+
+  /* ---------------------------------------------------------------- the tabs
+     At the thumb. The room that shows is marked by a raised pill behind its icon (the pressed
+     segment of the theme switch, the same hand) and by darker, heavier words. */
+  .tabbar {
+    position: relative; z-index: 30; flex: none;
+    padding: 0 calc(8px + var(--safe-r)) var(--safe-b) calc(8px + var(--safe-l));
+    border-top: 1px solid var(--line);
+    background-color: var(--bg);
+  }
+  html[data-theme="light"] .tabbar { background-image: url("../icons/grain.png"); background-size: 128px 128px; }
+  .tabbar-in { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); max-width: 520px; height: 62px; margin: 0 auto; }
+  .tab {
+    position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+    min-width: 44px; min-height: 56px; padding: 2px 0 0;
+    font: 600 13px/1 var(--font-sans); letter-spacing: .02em; color: var(--ink-2);
+    transition: color var(--t-base) var(--ease-out);
+  }
+  .tab[aria-current="true"] { color: var(--ink); font-weight: 750; }
+  .tab-icon { position: relative; display: grid; place-items: center; width: 60px; height: 30px; font-size: 23px; transition: transform var(--t-quick) var(--ease-out); }
+  .tab:active .tab-icon { transform: scale(.94); }
+  .tab:focus-visible { outline-offset: -3px; border-radius: 14px; }
+
+  /* the pill: one for the whole bar, it stands where the pager stands (rooms.js moves it) */
+  .tab-mark { position: absolute; left: 0; top: 0; width: 25%; height: 100%; pointer-events: none; will-change: transform; }
+  .tab-mark::before {
+    content: ""; position: absolute; left: 50%; top: 9px; width: 60px; height: 30px; margin-left: -30px; border-radius: 15px;
+    background: var(--card); box-shadow: 0 1px 2px rgba(0, 0, 0, .1), 0 0 0 1px var(--line);
+  }
+
+  /* a room that holds an issue: the level's own icon at the corner of its tab */
+  .tab-badge {
+    position: absolute; right: 5px; top: 0; display: grid; place-items: center; width: 16px; height: 16px;
+    font-size: 15px;
+    animation: settle-in var(--t-base) var(--ease-out);
+  }
+  .tab-badge .ico g { stroke-width: 2.1; }      /* the same drawing, inked a little heavier at this size */
+
+  /* ---------------------------------------------------------------- the verdict in the top bar
+     Away from the pulse, its icon and word stand where the name stood. A tap leads back. */
+  .top-verdict {
+    display: inline-flex; align-items: center; gap: 7px; flex: 0 1 auto; min-width: 0; min-height: 44px;
+    margin: 0 auto 0 2px; padding: 0 8px; border-radius: 12px;
+    font: 650 12px/1 var(--font-sans); letter-spacing: .1em; text-transform: uppercase; color: var(--lv, var(--ok));
+    animation: fade-in var(--t-base) var(--ease-out);
+  }
+  .top-verdict .ico { font-size: 17px; }
+  .top-verdict-word { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .top-verdict:active { background: var(--wash); }
+  html.has-top-verdict .wordmark-name { display: none; }
+  html.has-rooms .topbar-right { flex: none; }
+}

@@ -46,7 +46,7 @@ the battery every 10 s on battery power and every 30 s while plugged in. Everyth
 ```json
 {
   "ts": 1797222662.1,
-  "version": "1.2.0",
+  "version": "1.3.0",
   "host": {
     "name": "homelab",
     "model": "15-inch laptop",

@@ -1,8 +1,6 @@
 /* Nadi: shared folders, each with one button that opens it on this device (web/js/shares.js).
    Colours and timings come only from the tokens of app.css and motion.css. */
 
-/* on a phone it follows the ways in: one more way to reach what is on the server */
-#sec-shares { order: 2; }
 .share .pill { text-wrap: balance; }
 
 .share-do { margin-top: 12px; }

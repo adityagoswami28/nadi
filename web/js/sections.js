@@ -76,6 +76,22 @@ function stopperOf(svc) {
   return who ? (who === "Someone" ? "someone" : who) : null;       // what the server says when it has no name
 }
 
+// One lamp for each service: lit while it runs, out when it does not. The few words a lamp cannot
+// say (what the service is for, since when, how much memory) are in its note.
+const LAMP_LIT = `<path class="lamp-dab" d="M20 4.600c3.900 4.700 5.900 8.100 5.900 11.300a5.900 5.900 0 0 1-11.800 0c0-3.200 2-6.600 5.900-11.300z"/>
+  <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M20 6.600c3 3.900 4.500 6.600 4.500 9.100a4.500 4.500 0 0 1-9 0c0-2.500 1.500-5.200 4.500-9.100z"/><path d="M20 13.200c1 1.300 1.500 2.300 1.500 3.200"/>
+  <path d="M7.200 24.600c2 5.500 6.800 8.500 12.800 8.500s10.800-3 12.800-8.500c-4 1.700-8.200 2.500-12.800 2.500s-8.800-.8-12.800-2.500z"/><path d="M32.400 25.400c2.200-.7 3.700-.3 4.200.7"/></g>`;
+const LAMP_OUT = `<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M20 23.400v-3.600"/>
+  <path d="M7.200 24.600c2 5.500 6.800 8.500 12.800 8.500s10.800-3 12.800-8.500c-4 1.700-8.200 2.500-12.800 2.500s-8.800-.8-12.800-2.500z"/><path d="M32.400 25.400c2.200-.7 3.700-.3 4.200.7"/></g>`;
+
+function lampArt(lit) {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = `<svg viewBox="0 0 40 38" class="lamp-art" aria-hidden="true" focusable="false">${lit ? LAMP_LIT : LAMP_OUT}</svg>`;
+  return tpl.content.firstChild;
+}
+
 function renderServices(st) {
   const list = $("#services-list");
   const svcs = (Array.isArray(st.services) ? st.services : []).filter(Boolean);
@@ -94,29 +110,42 @@ function renderServices(st) {
       const stopper = stopperOf(svc);
       const lvl = ok ? "ok" : svc.ok === false && !stopper ? "warn" : "unknown";
       const name = svc.label || svc.key || "Unnamed";
-      const meta = [];
-      if (stopper) meta.push(`Stopped by ${stopper}` + (isNum(svc.since) ? ", " + when(svc.since, now) : ""));
-      else if (isNum(svc.since)) meta.push((ok ? "For " : "Since ") + (ok ? duration(now - svc.since) : when(svc.since, now)));
-      if (isNum(svc.mem)) meta.push(bytes(svc.mem) + " of memory");
+      const word = stopper && svc.state !== "deactivating" ? "Stopped" : stateWord(svc);
       const key = svc.ok === false && !stopper && svc.key ? "service." + svc.key : null;
-      const p = key ? "span" : "p";            // a button may only hold spans
-      const parts = [
-        h("span", { class: "row-status", "data-note-aim": !!key }, stopper ? icon("stop", "lvl lvl-unknown") : levelIcon(lvl)),
-        h(key ? "span" : "div", { class: "row-main" },
-          h(p, { class: "row-title" }, h("span", { class: "row-name", text: name }),
-            h("span", { class: "pill pill-" + lvl, text: stopper && svc.state !== "deactivating" ? "Stopped" : stateWord(svc) })),
-          svc.what ? h(p, { class: "row-what", text: svc.what }) : null,
-          meta.length ? h(p, { class: "row-meta", text: meta.join(" · ") }) : null),
-      ];
-      if (!key) { list.append(h("li", { class: "row svc", dataset: { level: lvl } }, parts)); continue; }
-      list.append(h("li", { class: "row svc has-note", id: rowId(key), dataset: { level: lvl } },
-        noteButton("row-btn", [key], () => ({
-          level: "warn", title: name + " is not running", detail: "It shows as " + stateWord(svc).toLowerCase() + ".",
-          since: isNum(svc.since) ? svc.since : null, next: NOT_JUDGED,
-        }), parts)));
+      const uses = isNum(svc.mem) ? `It uses ${bytes(svc.mem)} of memory.` : null;
+      const art = lampArt(ok);
+      art.setAttribute("data-note-aim", "");
+      const btn = h("button", {
+        type: "button", class: "lamp-btn",
+        dataset: { noteKey: "row:" + (key || "lamp." + (svc.key || name)) },
+        "aria-label": `${name}: ${word.toLowerCase()}.`,
+      },
+        art,
+        h("span", { class: "lamp-name", text: name }),
+        ok ? null : h("span", { class: "lamp-state" }, stopper ? icon("stop", "lvl lvl-unknown") : levelIcon(lvl), h("span", { text: word })));
+      bindNote(btn, () => {
+        const issue = key ? issueModel(key, { more: false }) : null;
+        if (issue) return issue;
+        const base = { since: null, next: null, selfHeals: null, issueKey: null, thread: null, more: null };
+        if (key) {
+          return { ...base, level: "warn", title: name + " is not running", detail: "It shows as " + stateWord(svc).toLowerCase() + ".",
+            since: isNum(svc.since) ? svc.since : null, next: NOT_JUDGED };
+        }
+        if (stopper) {
+          return { ...base, level: "info", kicker: word, title: name,
+            detail: [svc.what ? sentenceOf(svc.what) : null, `Stopped by ${stopper}` + (isNum(svc.since) ? ", " + when(svc.since, now) : "") + "."].filter(Boolean).join(" ") };
+        }
+        return { ...base, level: ok ? "ok" : "info", kicker: word, title: name,
+          detail: [svc.what ? sentenceOf(svc.what) : null, uses].filter(Boolean).join(" ") || null,
+          since: isNum(svc.since) ? svc.since : null };
+      });
+      list.append(h("li", { class: "lamp" + (key ? " has-note" : ""), id: key ? rowId(key) : null, dataset: { level: lvl, lit: String(ok) } }, btn));
     }
   });
 }
+
+/** A short description as a sentence: with a full stop when it has none. */
+const sentenceOf = (text) => { const t = String(text).trim(); return /[.!?]$/.test(t) ? t : t + "."; };
 
 // ---------------------------------------------------------------- ways in
 
@@ -176,6 +205,29 @@ function renderDoors(st) {
 
 // ---------------------------------------------------------------- night shift
 
+// One picture for all the jobs: a day back and a day ahead, with now in the middle. Each job has a
+// lane; its last run stands where it happened (with the icon of how it went), its next run where
+// it is due. The hours of the night are shaded, so the night's work is seen as one cluster.
+const SPAN = 86400;               // the chart looks this far back and this far ahead
+const NIGHT_FROM = 20, NIGHT_TO = 6;
+
+const place = (ts, now) => 50 + ((ts - now) / (2 * SPAN)) * 100;
+const pct = (x) => Math.max(0, Math.min(100, x)).toFixed(2) + "%";
+
+/** The nights inside the chart, as [from, to] in percent of its width. On the viewer's clock, like the times in words. */
+function nights(now) {
+  const out = [];
+  const dusk = new Date(now * 1000);
+  dusk.setHours(NIGHT_FROM, 0, 0, 0);
+  for (let i = -2; i <= 1; i++) {
+    const a = new Date(dusk); a.setDate(dusk.getDate() + i);
+    const b = new Date(a); b.setDate(a.getDate() + 1); b.setHours(NIGHT_TO, 0, 0, 0);
+    const from = Math.max(a.getTime() / 1000, now - SPAN), to = Math.min(b.getTime() / 1000, now + SPAN);
+    if (to > from) out.push([place(from, now), place(to, now)]);
+  }
+  return out;
+}
+
 function renderJobs(st) {
   const list = $("#jobs-list");
   const jobs = (Array.isArray(st.jobs) ? st.jobs : []).filter(Boolean);
@@ -184,10 +236,13 @@ function renderJobs(st) {
   if (!changed(list, [jobs, minute(), stale])) return;
   rebuild(list, () => {
     if (!jobs.length) {
-      list.append(h("li", { class: "row row-empty", text: "No scheduled jobs are being watched. You can name some in the settings file, nadi.toml." }));
+      list.append(h("p", { class: "row row-empty", text: "No scheduled jobs are being watched. You can name some in the settings file, nadi.toml." }));
       return;
     }
     const now = nowS();
+    const lanes = h("ul", { class: "lanes" });
+    const bad = [];
+    let well = 0, ranCount = 0, soonest = null;
     for (const j of jobs) {
       const ran = isNum(j.last_ts);
       const failed = j.last_ok === false, overdue = stale.includes(j.key);
@@ -195,31 +250,59 @@ function renderJobs(st) {
       const name = j.label || j.key || "Job";
       const lastWord = j.last_ok === true ? "Went well" : failed ? "Failed" : ran ? "Ran" : "Has not run yet";
       const lastText = ran ? `${lastWord}, ${when(j.last_ts, now)}` : lastWord;
-      const nextText = isNum(j.next_ts) ? (j.next_ts < now ? "Due now" : `Next ${when(j.next_ts, now)}`) : "No next run set";
-      let pos = null;
-      if (ran && isNum(j.next_ts) && j.next_ts > j.last_ts) pos = Math.max(4, Math.min(96, ((now - j.last_ts) / (j.next_ts - j.last_ts)) * 100));
+      const due = isNum(j.next_ts) && j.next_ts < now;
+      const nextText = isNum(j.next_ts) ? (due ? "Due now" : `Next ${when(j.next_ts, now)}`) : "No next run set";
+      if (ran) ranCount++;
+      if (j.last_ok === true && !overdue) well++;
+      if (failed) bad.push(`${name} failed`); else if (overdue) bad.push(`${name} is overdue`);
+      if (isNum(j.next_ts) && j.next_ts >= now && (!soonest || j.next_ts < soonest.ts)) soonest = { ts: j.next_ts, name };
+
       const keys = j.key ? [failed ? `job.${j.key}` : null, overdue ? `job.${j.key}.stale` : null].filter(Boolean) : [];
       const noted = keys.length > 0;
-      const p = noted ? "span" : "p", div = noted ? "span" : "div";
-      const main = h(div, { class: "row-main" },
-        h(p, { class: "row-title" }, h("span", { class: "row-name", text: name })),
-        j.what ? h(p, { class: "row-what", text: j.what }) : null,
-        h(div, { class: "job-line", "aria-hidden": "true" },
-          h("span", { class: "job-end job-last", "data-note-aim": noted }, levelIcon(lvl)),
-          h("span", { class: "job-track" }, pos === null ? null : h("i", { class: "job-now", style: { left: pos.toFixed(1) + "%" } })),
-          h("span", { class: "job-end job-next" }, icon("clock"))),
-        h(div, { class: "job-labels" },
-          h("span", { class: "job-label-last", text: lastText }),
-          h("span", { class: "job-label-next", text: nextText })));
-      if (!noted) { list.append(h("li", { class: "row job", dataset: { level: lvl } }, main)); continue; }
-      list.append(h("li", { class: "row job has-note", id: rowId(keys[0]), dataset: { level: lvl } },
-        noteButton("row-btn", keys, failed ? () => ({
-          level: "watch", title: name + " failed",
-          detail: ran ? `Its last run, ${when(j.last_ts, now)}, did not finish well` : "Its last run did not finish well",
-          since: ran ? j.last_ts : null,
-          next: isNum(j.next_ts) && j.next_ts > now ? `It runs again ${when(j.next_ts, now)}.` : null,
-        }) : null, main)));
+      // where the two marks stand; a run outside the chart waits at its edge, pointing outwards
+      const lastAt = ran ? place(j.last_ts, now) : null;
+      const nextAt = isNum(j.next_ts) ? place(Math.max(j.next_ts, now), now) : null;
+      const track = h("span", { class: "lane-track", "aria-hidden": "true" },
+        lastAt === null ? null : h("i", { class: "lane-mark lane-last" + (lastAt < 0 ? " is-off" : ""), style: { left: pct(Math.max(lastAt, 0)) }, "data-note-aim": true },
+          lastAt < 0 ? icon("chevron", "lane-far") : null, levelIcon(lvl)),
+        nextAt === null ? null : h("i", { class: "lane-mark lane-next" + (nextAt > 100 ? " is-off" : ""), style: { left: pct(Math.min(nextAt, 100)) } },
+          h("i", { class: "lane-ring" }), nextAt > 100 ? icon("chevron", "lane-far") : null));
+      const btn = h("button", {
+        type: "button", class: "lane-btn",
+        dataset: { noteKey: "row:" + (keys[0] || "lane." + (j.key || name)) },
+        "aria-label": `${name}. ${lastText}. ${nextText}.`,
+      }, h("span", { class: "lane-name", text: name }), track);
+      bindNote(btn, () => {
+        for (const key of keys) {
+          const model = issueModel(key, { more: false });
+          if (model) return model;
+        }
+        const base = { since: null, next: null, selfHeals: null, issueKey: null, thread: null, more: null };
+        if (failed) {
+          return { ...base, level: "watch", title: name + " failed",
+            detail: ran ? `Its last run, ${when(j.last_ts, now)}, did not finish well` : "Its last run did not finish well",
+            since: ran ? j.last_ts : null,
+            next: isNum(j.next_ts) && j.next_ts > now ? `It runs again ${when(j.next_ts, now)}.` : null };
+        }
+        return { ...base, level: lvl === "ok" ? "ok" : "info", kicker: lastWord, title: name,
+          detail: [j.what ? sentenceOf(j.what) : null, lastText + ".", nextText + "."].filter(Boolean).join(" ") };
+      });
+      lanes.append(h("li", { class: "lane" + (noted ? " has-note" : ""), id: noted ? rowId(keys[0]) : null, dataset: { level: lvl } }, btn));
     }
+
+    // words first: how the last round went, then who is next
+    const say = !ranCount ? "Nothing has run yet."
+      : well === jobs.length ? (jobs.length === 1 ? "The last run went well." : `All ${jobs.length} went well on their last run.`)
+      : `${well} of ${jobs.length} went well on their last run.`;
+    const sayEl = h("p", { class: "night-say" }, h("span", { text: say }),
+      bad.length ? h("span", { class: "night-bad" }, levelIcon("watch"), h("span", { text: bad.join(", ") + "." })) : null);
+    const ground = h("div", { class: "night-ground", "aria-hidden": "true" },
+      nights(now).map(([from, to]) => h("i", { class: "night-band", style: { left: pct(from), width: pct(to - from) } }, icon("job"))),
+      h("i", { class: "night-now" }));
+    const axis = h("div", { class: "night-axis", "aria-hidden": "true" },
+      h("span", { text: "Yesterday" }), h("span", { class: "night-axis-now", text: "Now" }), h("span", { text: "Tomorrow" }));
+    list.append(sayEl, h("div", { class: "night-chart" }, ground, lanes, axis),
+      soonest ? h("p", { class: "night-next" }, icon("clock"), h("span", { text: `Next up: ${soonest.name}, ${when(soonest.ts, now)}.` })) : null);
   });
 }
 
@@ -269,50 +352,119 @@ function fillUpdates(box, u) {
 
 // ---------------------------------------------------------------- journal
 
-let journalOpen = false;
-const JOURNAL_SHORT = 7;
+let journalOpen = false;            // someone asked for all of it
+let journalFit = 0;                 // entries more (or fewer) than the usual, so the column ends level with the one beside it
+let journalRows = [];               // every entry, newest first: its row, and the day it opens (heading and list) when it opens one
+let journalMore = null;
+const JOURNAL_SHORT = 7;            // the usual number
+const JOURNAL_LEAST = 4;            // never fewer, however long the column is
 const LEVEL_SAY = { good: "Good news", watch: "Worth a look", warn: "Warning", crit: "Serious" };
+
+/** How many entries are shown right now. */
+function journalCount() {
+  const total = journalRows.length;
+  if (journalOpen) return total;
+  return Math.max(Math.min(JOURNAL_LEAST, total), Math.min(total, JOURNAL_SHORT + journalFit));
+}
+
+/** Show the first so many entries, and a day only when its first entry is among them. Nothing is rebuilt. */
+function showJournal() {
+  const n = journalCount(), total = journalRows.length;
+  journalRows.forEach((row, i) => {
+    const off = i >= n;
+    if (row.li.hidden !== off) row.li.hidden = off;
+    if (row.day && row.day.head.hidden !== off) { row.day.head.hidden = off; row.day.ol.hidden = off; }
+  });
+  if (!journalMore) return;
+  const show = journalOpen || n < total;
+  if (journalMore.hidden === show) journalMore.hidden = !show;
+  setText(journalMore, journalOpen ? "Show fewer entries" : `Show all ${total} entries`);
+  journalMore.setAttribute("aria-expanded", String(journalOpen));
+}
 
 function renderJournal(st) {
   const box = $("#journal");
   const events = (Array.isArray(st.events) ? st.events : []).filter((e) => e && isNum(e.ts));
-  if (!changed(box, [events, journalOpen, dayDiff(nowS(), 0)])) return;
+  if (!changed(box, [events, dayDiff(nowS(), 0)])) return;
   clear(box);
+  journalRows = [];
+  journalMore = null;
   if (!events.length) {
     box.append(h("p", { class: "journal-empty", text: "Nothing written yet. A quiet page is a good page." }));
     return;
   }
   const now = nowS();
-  const shown = journalOpen ? events : events.slice(0, JOURNAL_SHORT);
   let dayKey = null, ol = null;
-  for (const e of shown) {
+  // every entry is drawn once; how many are shown is decided apart from that (showJournal)
+  for (const e of events) {
     const key = dayDiff(e.ts, now);
+    let day = null;
     if (key !== dayKey) {
       dayKey = key;
-      box.append(h("h3", { class: "journal-day", text: dayHeading(e.ts, now) }));
+      const head = h("h3", { class: "journal-day", text: dayHeading(e.ts, now) });
       ol = h("ol", { class: "journal-list" });
-      box.append(ol);
+      box.append(head, ol);
+      day = { head, ol };
     }
     const lvl = ["good", "watch", "warn", "crit"].includes(e.level) ? e.level : "info";
     const kind = hasIcon(e.kind) ? e.kind : "nadi";
-    ol.append(h("li", { class: "entry", dataset: { level: lvl } },
+    const title = e.title || "Something happened";
+    // the level's icon stays with the last word of the title, so it never drops to a line of its own
+    const tail = lvl !== "info" ? title.lastIndexOf(" ") + 1 : title.length;
+    const li = ol.appendChild(h("li", { class: "entry", dataset: { level: lvl } },
       h("time", { class: "entry-time", datetime: new Date(e.ts * 1000).toISOString(), text: clock(e.ts) }),
       h("span", { class: "entry-dot" }, icon(kind)),
       h("div", { class: "entry-text" },
         h("p", { class: "entry-title" },
-          h("span", { text: e.title || "Something happened" }),
-          lvl !== "info" ? h("span", { class: "entry-level" }, levelIcon(lvl === "good" ? "good" : lvl), h("span", { class: "sr-only", text: LEVEL_SAY[lvl] })) : null),
+          h("span", { text: title.slice(0, tail) }),
+          lvl !== "info" ? h("span", { class: "entry-tail" },
+            h("span", { text: title.slice(tail) }),
+            h("span", { class: "entry-level" }, levelIcon(lvl === "good" ? "good" : lvl), h("span", { class: "sr-only", text: LEVEL_SAY[lvl] }))) : null),
         e.detail ? h("p", { class: "entry-detail", text: e.detail }) : null,
         // an entry may carry an address of its own: the thread of the agent that was asked
         safeLink(e.link) ? h("a", { class: "entry-link", href: safeLink(e.link), target: "_blank", rel: "noopener noreferrer" },
           h("span", { text: e.kind === "agent" ? "Open the thread" : "Open the link" }), icon("out")) : null)));
+    journalRows.push({ li, day });
   }
-  if (events.length > JOURNAL_SHORT) {
-    box.append(h("button", {
-      type: "button", class: "text-btn journal-more", "aria-expanded": String(journalOpen),
-      text: journalOpen ? "Show fewer entries" : `Show all ${events.length} entries`,
-      onclick: () => { journalOpen = !journalOpen; renderJournal(st); },
-    }));
+  if (events.length > JOURNAL_LEAST) {
+    journalMore = h("button", {
+      type: "button", class: "text-btn journal-more", "aria-expanded": "false",
+      onclick: () => { journalOpen = !journalOpen; showJournal(); },
+    });
+    box.append(journalMore);
+  }
+  showJournal();
+}
+
+/**
+ * Where the sections stand in two columns the journal closes its column, and it is the one list
+ * that can be longer or shorter: it shows as many entries as end level with the column beside it,
+ * never fewer than a few. Called whenever a column changes height (main.js). On one column, in the
+ * rooms of a phone, or once someone has asked for all of it, the usual number stands.
+ */
+export function fitJournal() {
+  const sec = $("#sec-journal"), col = sec?.parentElement, cols = $$(".sections-col");
+  const beside = cols.find((c) => c !== col);
+  const stacked = cols.length === 2 && cols.includes(col) && getComputedStyle(col).display !== "contents";
+  const shown = stacked ? Array.from(col.children).filter((x) => x.classList.contains("sec") && !x.hidden) : [];
+  const closes = shown.length > 0 && shown[shown.length - 1] === sec;
+  if (!closes || journalOpen || !journalRows.length) {
+    if (journalFit) { journalFit = 0; showJournal(); }
+    return;
+  }
+  const total = journalRows.length, least = Math.min(JOURNAL_LEAST, total);
+  const apart = () => Math.abs(col.offsetHeight - beside.offsetHeight);
+  const put = (n) => { journalFit = n - JOURNAL_SHORT; showJournal(); };
+  // From the number that stands: one more while that brings the two ends closer, then one fewer
+  // while that does. Each entry only lengthens the column, so the nearest end is found this way.
+  let n = journalCount(), best = apart();
+  for (const step of [1, -1]) {
+    for (let m = n + step; m >= least && m <= total; m += step) {
+      put(m);
+      const now = apart();
+      if (now >= best) { put(n); break; }
+      n = m; best = now;
+    }
   }
 }
 
@@ -388,6 +540,7 @@ function renderMachine(st) {
     dl.append(h("div", { class: "machine-row" }, h("dt", { text: k }), h("dd", { text: String(v) })));
   }
   if (!any) dl.append(h("p", { class: "row-empty", text: "The machine has not introduced itself yet." }));
+  setText($("#machine-brief"), [host.name ? prettyHost(host.name) : null, host.model].filter(Boolean).join(" · "));
   void now;
 }
 

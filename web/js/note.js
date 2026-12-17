@@ -21,6 +21,7 @@ import { icon, levelIcon, LEVEL_WORD } from "./icons.js";
 import { state } from "./store.js";
 import { vitalOfIssue, sectionOfIssue } from "./vitals.js";
 import { me, askAgent, askState, forgetAsks, onActions, threadOf } from "./actions.js";
+import { revealInRoom, roomOf } from "./rooms.js";
 
 const LEVELS = ["ok", "watch", "warn", "crit", "info", "good"];
 const WORD = { ...LEVEL_WORD, info: "Good to know", good: "Good news" };
@@ -327,6 +328,9 @@ function place(mode) {
     const bar = inDialog ? null : document.querySelector(".topbar");
     top0 = (bar ? Math.max(0, bar.getBoundingClientRect().bottom) : safe.t) + 8;
     bottom0 = vh - EDGE - safe.b;
+    // on a phone the tabs stand at the bottom of the screen: a note ends above them
+    const tabs = inDialog ? null : document.querySelector(".tabbar:not([hidden])");
+    if (tabs) bottom0 = Math.min(bottom0, tabs.getBoundingClientRect().top - 8);
     cur.vw = vw;
     cur.left0 = EDGE + safe.l;
     cur.right0 = vw - EDGE - safe.r;
@@ -357,8 +361,11 @@ function place(mode) {
         // room: it goes to the side that asks for the shorter move, if the page can move that far.
         const tall = Math.min(full, Math.max(withRow, 0));
         const down = tall - below, up = tall - above;
-        const page = document.scrollingElement || document.documentElement;
-        const canDown = window.scrollY + down <= page.scrollHeight - vh + 1, canUp = window.scrollY - up >= 0;
+        // what scrolls is the page, or on a phone the room the element stands in
+        const room = roomOf(cur.el), page = document.scrollingElement || document.documentElement;
+        const at = room ? room.scrollTop : window.scrollY;
+        const most = room ? room.scrollHeight - room.clientHeight : page.scrollHeight - vh;
+        const canDown = at + down <= most + 1, canUp = at - up >= 0;
         if (canDown && (down <= up || !canUp)) cur.side = "bottom";
         else if (canUp) cur.side = "top";
         else { cur.side = below >= above ? "bottom" : "top"; cur.roomy = false; }
@@ -411,13 +418,22 @@ function place(mode) {
   if ((mode === "move" || mode === "grow") && cur.roomy) {
     const over = y + hgt - bottom0, under = top0 - y;
     const by = over > 1 ? Math.min(over, Math.max(0, y - top0)) : under > 1 ? -Math.min(under, Math.max(0, bottom0 - y - hgt)) : 0;
-    if (Math.abs(by) > 1) window.scrollBy({ top: Math.round(by), behavior: reducedMotion() ? "auto" : "smooth" });
+    if (Math.abs(by) > 1) (roomOf(cur.el) || window).scrollBy({ top: Math.round(by), behavior: reducedMotion() ? "auto" : "smooth" });
   }
 }
 
 function onScroll() {
   if (scrollRaf) return;
-  scrollRaf = requestAnimationFrame(() => { scrollRaf = 0; place(false); });
+  scrollRaf = requestAnimationFrame(() => {
+    scrollRaf = 0;
+    // in a room on a phone: a row that has scrolled out of its room takes its note with it
+    const room = cur && roomOf(cur.el);
+    if (room) {
+      const r = room.getBoundingClientRect(), a = cur.el.getBoundingClientRect();
+      if (a.bottom < r.top || a.top > r.bottom) { close(); return; }
+    }
+    place(false);
+  });
 }
 // A phone's bars sliding in and out change only the height: the note keeps its side. A screen
 // turned on its side is a new screen: choose again.
@@ -578,7 +594,10 @@ function follow(e) {
   if (!target) return;                       // a detail view ("#/storage") or another page: the link does it
   e.preventDefault();
   const calm = reducedMotion();
-  target.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: target.classList.contains("sec") ? "start" : "center" });
+  const block = target.classList.contains("sec") ? "start" : "center";
+  // on a phone the place may be in another room: the room comes first, then the place in it
+  const went = revealInRoom(target, { calm, block });
+  if (!went) target.scrollIntoView({ behavior: calm ? "auto" : "smooth", block });
   (target.matches("button, a[href]") ? target : target.querySelector("button, a[href]"))?.focus({ preventScroll: true });
   if (calm || target.classList.contains("sec")) return;
   clearTimeout(pointTimer);
@@ -586,7 +605,7 @@ function follow(e) {
   pointTimer = setTimeout(() => {
     target.classList.add("is-pointed");
     pointTimer = setTimeout(() => target.classList.remove("is-pointed"), cssMs("--t-breath", 900) + 100);
-  }, cssMs("--t-base", 220));
+  }, cssMs(went === 2 ? "--t-slow" : "--t-base", 220));       // a row in another room shows itself once the room is there
 }
 
 // ---------------------------------------------------------------- triggers

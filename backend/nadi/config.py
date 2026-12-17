@@ -21,7 +21,7 @@ import os
 import re
 import urllib.parse
 
-from . import actions, alerts, rules
+from . import actions, alerts, demos, rules
 from .util import ConfigError
 
 try:
@@ -62,7 +62,8 @@ DEFAULT_WATCH = {
 _TABLES = ("server", "services", "doors", "shares", "jobs", "folders", "ping", "thresholds", "alerts",
            "actions", "deploy")
 _SERVER_KEYS = ("name", "bind", "port", "hosts")
-_SERVICE_KEYS = ("key", "label", "what", "scope", "unit", "url", "expect")
+_SERVICE_KEYS = ("key", "label", "what", "scope", "unit", "url", "expect", "buttons")
+_BUTTONS = ("start", "stop", "restart")
 _DOOR_KEYS = ("key", "label", "what", "check", "port")
 _SHARE_KEYS = ("key", "label", "what", "share", "host", "address", "user", "path", "port")
 _JOB_KEYS = ("key", "label", "what", "unit", "scope", "max_age_h")
@@ -334,6 +335,24 @@ def _unit(item, where, hint=""):
     return unit
 
 
+def _check_buttons(item, where):
+    """`buttons` of one `[[services]]` entry: what a person may do to it from the page."""
+    buttons = item["buttons"]
+    if (not isinstance(buttons, list) or any(not isinstance(b, str) or b not in _BUTTONS for b in buttons)
+            or len(set(buttons)) != len(buttons)):
+        raise ConfigError('%s: buttons must be a list of "start", "stop" and "restart"' % where)
+    if "stop" in buttons and "start" not in buttons:
+        raise ConfigError('%s: buttons with "stop" need "start" too, so that a stop can be undone' % where)
+    if not buttons:
+        return
+    if item.get("scope") != "user":
+        # A system unit needs root, which Nadi does not have. A probe is an address, not a unit.
+        raise ConfigError('%s: buttons are only for scope = "user"' % where)
+    if not demos.unit_ok(item["unit"]):
+        raise ConfigError("%s: buttons need a unit name that ends in .service, with plain letters, digits "
+                          "and : _ . @ -" % where)
+
+
 def _check_share(item, where):
     """One `[[shares]]` entry, checked -> a dict with every key it may have (None when not given).
 
@@ -407,6 +426,8 @@ def check_watch(raw):
                     raise ConfigError('%s: expect must be a table of plain values, like { status = "ok" }' % where)
             else:
                 raise ConfigError('%s: scope must be "user", "system" or "probe", not %r' % (where, scope))
+            if "buttons" in item:
+                _check_buttons(item, where)
             watch["services"].append(item)
 
     if "doors" in raw:

@@ -672,6 +672,7 @@ html:not([data-ready]) .tile { opacity: .62; }
 .proc-cmd { font: 500 13.5px/1.3 var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .proc-user { font-size: 12px; color: var(--ink-2); white-space: nowrap; }
 .proc-val { font-weight: 600; font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.proc-part { grid-column: 1 / -1; margin-top: -4px; font-size: 12.5px; line-height: 1.35; color: var(--ink-2); }
 .proc-bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--wash); overflow: hidden; }
 .proc-bar i { display: block; height: 100%; background: var(--s1); border-radius: 0 3px 3px 0; transition: width .8s var(--ease); }
 .busy .row-empty { padding: 10px 0 2px; }

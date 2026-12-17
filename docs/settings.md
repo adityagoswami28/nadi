@@ -41,7 +41,7 @@ An address in `bind` that does not exist yet (a VPN that comes up late at boot) 
 
 ## `[[services]]`
 
-One block for each service to watch. A watched service that is down raises the verdict to "Needs a look". The one exception is a service that was stopped with Nadi's own Stop button (see [`[actions]`](#actions)): it shows as stopped, with who stopped it, and is no problem until it has run again.
+One block for each service to watch. A watched service that is down raises the verdict to "Needs a look". The one exception is a service that was stopped from Nadi's own page, with the button of a demo or of the service itself (see [`[actions]`](#actions)): it shows as stopped, with who stopped it, and is no problem until it has run again.
 
 | Key | Type | Needed | What it does |
 |---|---|---|---|
@@ -51,6 +51,7 @@ One block for each service to watch. A watched service that is down raises the v
 | `scope` | `"user"`, `"system"` or `"probe"` | yes | `"user"`: a systemd user unit of the user Nadi runs as. `"system"`: a system unit. `"probe"`: an http health address, for things systemd cannot tell you about. |
 | `unit` | text | for `user` and `system` | The unit name, such as `"tailscaled.service"`. |
 | `url` | text | for `probe` | The address to ask. It must start with `http://`. It counts as healthy when it answers `200`. |
+| `buttons` | list of `"start"`, `"stop"`, `"restart"` | no, `user` only | What the people in `[actions] allow` may do to it from its note. The note shows the ones that fit: `start` while it is down, `restart` and `stop` while it runs. `"stop"` needs `"start"` beside it, so that a stop can be undone from the page. The unit's name must end in `.service`. Left out, the note has no buttons. |
 | `expect` | table | no, `probe` only | Values the answer must contain. The answer is read as JSON and each key here must have exactly this value. |
 
 ```toml
@@ -60,6 +61,14 @@ label = "Tailscale"
 what = "The private network between your devices"
 scope = "system"
 unit = "tailscaled.service"
+
+[[services]]
+key = "photo-library"
+label = "Photo library"
+what = "Every phone's photos"
+scope = "user"
+unit = "photo-library.service"
+buttons = ["start", "stop", "restart"]
 
 [[services]]
 key = "notes"
@@ -266,9 +275,9 @@ every target. Run them in `~/nadi/backend` with `NADI_CONFIG=~/nadi/nadi.toml`.
 
 ## `[actions]`
 
-Without this table Nadi only reads, and answers nothing but `GET` and `HEAD`. With it, the page can gain two
-things, each set up by its own table below: the button "Ask an agent" on things that have failed, and a list of demo
-servers with a Stop button. A table that allows nobody and sets up no agent switches no button on: Nadi still
+Without this table Nadi only reads, and answers nothing but `GET` and `HEAD`. With it, the page can gain three
+things: the button "Ask an agent" on things that have failed and a list of demo servers with a Stop button, each set up
+by its own table below, and the buttons of a watched service, named in its [`[[services]]`](#services) entry. A table that allows nobody and sets up no agent switches no button on: Nadi still
 answers nothing but `GET` and `HEAD`.
 
 | Key | Type | Default | What it does |

@@ -40,6 +40,12 @@ the old stop says nothing about it. Two times are never compared to find that ou
 
 A folder's name and a unit's description are text someone else chose. They are tidied
 (one line, nothing unseen, 60 characters) and only ever shown.
+
+The buttons of a watched service (API.md "Service buttons"). A `[[services]]` entry may
+name the buttons it gets. They live here because they share everything that matters with
+the demos: one stop or start at a time, the same commands, and the same memory of what was
+stopped on purpose. A request names the service's key and one of three words. The unit
+comes from the settings file, never from the request, and Nadi's own unit has no buttons.
 """
 
 import errno
@@ -72,6 +78,7 @@ ASK_S = 5                       # the short questions to systemctl
 TERM_WAIT_S = 5.0               # after SIGTERM
 KILL_WAIT_S = 2.0               # after SIGKILL
 STEP_S = 0.1                    # how often a stopping process is looked at
+SETTLE_S = 1.5                  # a service that was started is looked at again after this long
 SEEN_WAIT_S = 4.0               # after a start, how long to wait for the unit to listen
 GOING_S = 180.0                 # a stop systemd had not finished when Nadi stopped waiting is watched this long
 MAX_PROGRAMS = 4                # program names shown on one row
@@ -103,6 +110,15 @@ _SAY = {
 _NOT_STOPPED = "It did not stop. Nadi's log on the server says why."
 _NOT_STARTED = "It did not start. Nadi's log on the server says why."
 _CAME_BACK = "It stopped and came back. Something on the server starts it again."
+_SAY_SERVICE = {
+    "not-enabled": "No service has buttons on this Nadi. They are switched on in the settings file.",
+    "no-such-service": "Nadi does not watch a service of that name.",
+    "not-offered": "That button is not switched on for this service.",
+    "not-running": "It is not running, so there is nothing to restart.",
+}
+_NOT_RESTARTED = "It did not restart. Nadi's log on the server says why."
+_FELL_OVER = "It started and stopped again. Nadi's log on the server says when."
+_STILL_STARTING = "It is taking long to start. Look again in a moment."
 _STILL_GOING = "It is taking long to stop. Look again in a moment."
 _JUST_STARTED = "It was started a moment ago and is not listening yet. Try again in a moment."
 
@@ -594,6 +610,10 @@ def _answer(status, error, say=None):
     return status, {"ok": False, "error": error, "say": say or _SAY[error]}
 
 
+def _service_answer(status, error, say=None):
+    return status, {"ok": False, "error": error, "say": say or _SAY_SERVICE.get(error) or _SAY[error]}
+
+
 def _done(demo, say):
     return 200, {"ok": True, "demo": demo, "say": say}
 
@@ -603,16 +623,20 @@ def _done(demo, say):
 class Demos:
     """Keeps the list of demos for the snapshot, and stops or starts one. One per App."""
 
-    def __init__(self, settings, store, root, port=None, on_event=None, run=None, finder=None, watched=()):
+    def __init__(self, settings, store, root, port=None, on_event=None, run=None, finder=None, watched=(),
+                 services=(), own=None):
         """`settings` is the checked `[actions]` table. `on_event` is called after the journal
         gained an entry. `watched` names the units of the user's own service manager that the
-        settings watch as services. `run` and `finder` are there for the tests; left out, they
-        are slow.run and a Finder over `root`."""
+        settings watch as services, `services` the `[[services]]` entries themselves, some with
+        `buttons`. `run`, `finder` and `own` (the units Nadi itself sits in) are there for the
+        tests; left out, they are slow.run, a Finder over `root` and what the kernel says."""
         table = (settings or {}).get("demos")
         self.enabled = bool(table)
         self.store = store
         self.on_event = on_event
-        self.watched = frozenset(watched)
+        self.buttons = {s["key"]: s for s in services if s.get("buttons") and s["scope"] == "user"}
+        self.on = self.enabled or bool(self.buttons)        # is there anything here to press?
+        self.watched = frozenset(watched) | {s["unit"] for s in self.buttons.values()}
         self.run = run or slow.run
         self.clock = time.time
         self.mono = time.monotonic
@@ -625,7 +649,8 @@ class Demos:
         self._looking = threading.Lock()      # one look at a time, so an older look never replaces a newer one
         self._acting = threading.Lock()       # one stop or start at a time
         self._found = {}                      # id -> Found, from the last look
-        # unit -> {"name", "project", "ports", "ts", "who", "run"?, "up"?, "going"?}
+        # unit -> {"name", "project", "ports", "ts", "who", "run"?, "up"?, "going"?, "service"?}
+        # "service": stopped with a service's own button. Remembered, but no row of the demo list.
         self._stopped = {}
         self._ending = None                   # (unit, its run, who asked) while a stop is under way
         self._names = {}                      # unit -> its description, or None; asked once
@@ -633,9 +658,13 @@ class Demos:
         self._shown = {}                      # id -> the processes of a loose demo, as last listed
         self._looks = 0                       # how many looks have begun
         self._marks = {}                      # unit -> the look that was newest when its row last changed
-        if not self.enabled:
-            return                            # nothing below runs on a Nadi without [actions.demos]
-        self.finder = finder or Finder(table, root, port)
+        self.own = frozenset()
+        if not self.on:
+            return                            # nothing below runs on a Nadi without [actions.demos] or buttons
+        if self.enabled:
+            self.finder = finder or Finder(table, root, port)
+        self.own = frozenset(own) if own is not None else frozenset(
+            services_of(root.all_text("/proc/%d/cgroup" % os.getpid()), os.getuid()))
         self._load()
 
     # ---- what is remembered
@@ -650,7 +679,10 @@ class Demos:
         stopped = saved.get("stopped") if isinstance(saved, dict) else None
         rows = []
         for unit, entry in (stopped.items() if isinstance(stopped, dict) else ()):
-            if not unit_ok(unit) or unit in self.finder.never or not isinstance(entry, dict):
+            if not unit_ok(unit) or not isinstance(entry, dict):
+                continue
+            service = entry.get("service") is True
+            if not service and self.finder is not None and unit in self.finder.never:
                 continue
             ts, up, ports = entry.get("ts"), entry.get("up"), entry.get("ports")
             if isinstance(ts, bool) or not isinstance(ts, (int, float)) or not 0 < ts < 1e11:
@@ -667,6 +699,8 @@ class Demos:
             run = entry.get("run")
             if isinstance(run, str) and _RUN_RE.fullmatch(run):
                 row["run"] = run
+            if service:
+                row["service"] = True
             rows.append((unit, row))
         rows.sort(key=lambda r: r[1]["ts"])
         self._stopped = dict(rows[-MAX_STOPPED:])
@@ -737,7 +771,7 @@ class Demos:
         A remembered stop that the unit has outlived loses its run id here, for good. It can then
         never excuse a later failure, not even once systemd has forgotten that other run.
         """
-        if not self.enabled or not props:
+        if not self.on or not props:
             return None, False
         state = props.get("ActiveState")
         found = props.get("InvocationID") or None
@@ -768,10 +802,20 @@ class Demos:
                 return None, True
             runs_on = found == run and state in _RUNNING_STATES and not entry.get("going")
             if (found is not None and found != run) or refused or runs_on:
-                del entry["run"]
-                self._mark(unit)
+                self._unexcuse(unit)
                 self._save()
             return None, False
+
+    def _unexcuse(self, unit):
+        """Being down is trouble from here on. A demo keeps its row in the list; a service that was
+        stopped with its own button was remembered for this alone. Call with the lock held."""
+        entry = self._stopped.get(unit)
+        if entry is None:
+            return
+        entry.pop("run", None)
+        if entry.get("service"):
+            del self._stopped[unit]
+        self._mark(unit)
 
     def _name(self, found):
         """A unit is shown by its description when it has one. systemd is asked once, when the
@@ -809,7 +853,7 @@ class Demos:
                 if number is not None and number <= self._marks.get(unit, 0):
                     late.add(unit)
                     continue
-                if unit in running and entry.get("going") and -60 < now - entry["ts"] < GOING_S:
+                if (unit in running or entry.get("service")) and entry.get("going") and -60 < now - entry["ts"] < GOING_S:
                     continue                                # systemd is still stopping it: the row waits
                 too_old = not self._excuses(unit, entry) and not -86400 < now - entry["ts"] < KEEP_STOPPED_S
                 if (unit in running or too_old
@@ -824,7 +868,7 @@ class Demos:
                 self._save()
             rows = [(demo.item(), demo) for demo in found if demo.unit not in late]
             rows += [(self._kept_item(unit, entry), None) for unit, entry in self._stopped.items()
-                     if not (entry.get("going") and unit in running)]
+                     if not entry.get("service") and not (entry.get("going") and unit in running)]
             rows.sort(key=lambda row: (row[0]["state"] != "running", row[0]["name"].casefold(), row[0]["id"]))
             rows = rows[:MAX_ITEMS]
             self._found = {demo.id: demo for _item, demo in rows if demo is not None}
@@ -883,7 +927,7 @@ class Demos:
                     target = demo
                     break
             for unit, entry in self._stopped.items():
-                if unit_id(unit) == demo_id:
+                if unit_id(unit) == demo_id and not entry.get("service"):
                     kept = (unit, dict(entry))
                     break
             for known, (kind, _at) in before.items():
@@ -925,7 +969,8 @@ class Demos:
 
     def _usable(self, unit):
         """The check right before systemctl is run for a unit."""
-        return unit_ok(unit) and unit not in self.finder.never and unit not in self.finder.own_units
+        return (unit_ok(unit) and self.finder is not None and unit not in self.finder.never
+                and unit not in self.finder.own_units and unit not in self.own)
 
     def _state(self, unit):
         """systemd's word for the unit now (`is-active`), or None when it did not answer."""
@@ -955,7 +1000,7 @@ class Demos:
         text = (res[1] or "").strip() if res is not None and res[0] == 0 else ""
         return text if _RUN_RE.fullmatch(text) else None
 
-    def _remember(self, unit, name, project, ports, who, run, going=False):
+    def _remember(self, unit, name, project, ports, who, run, going=False, service=False):
         with self._lock:
             self._stopped.pop(unit, None)
             while len(self._stopped) >= MAX_STOPPED:
@@ -968,6 +1013,8 @@ class Demos:
                 entry["run"] = run
             if going:
                 entry["going"] = True
+            if service:
+                entry["service"] = True
             self._stopped[unit] = entry
             self._mark(unit)
             self._save()
@@ -979,19 +1026,23 @@ class Demos:
         if not self._same_group(unit, demo.group):
             log("demos: %s was not stopped: systemd's unit of that name is not the one that was seen" % unit)
             return _answer(502, "failed")
+        return self._end(demo, who)
+
+    def _end(self, demo, who, service=False):
+        unit = demo.unit
         # Which run is being stopped, asked while it still runs. Until the outcome is written
         # down, the services check knows from `_ending` that this run is meant to end.
         run = self._run_of(unit)
         with self._lock:
             self._ending = (unit, run, self._asker(who))
         try:
-            return self._stop_run(demo, run, who)
+            return self._stop_run(demo, run, who, service)
         finally:
             with self._lock:
                 self._ending = None
                 self._mark(unit)
 
-    def _stop_run(self, demo, run, who):
+    def _stop_run(self, demo, run, who, service):
         unit, name, project, ports = demo.unit, demo.name, demo.project, sorted(demo.ports)
         res = self.run(["systemctl", "--user", "stop", "--", unit], SYSTEMCTL_S)
         state = self._state(unit)
@@ -1003,11 +1054,11 @@ class Demos:
             if late:
                 # systemd goes on stopping it after Nadi stopped waiting. If it does stop, it was
                 # stopped through Nadi, and the row should offer Start.
-                self._remember(unit, name, project, ports, who, run, going=True)
+                self._remember(unit, name, project, ports, who, run, going=True, service=service)
             self.refresh()
             return _answer(502, "failed", _STILL_GOING if late else _NOT_STOPPED)
         if self._loaded(unit):
-            self._remember(unit, name, project, ports, who, run)
+            self._remember(unit, name, project, ports, who, run, service=service)
         self.refresh()
         with self._lock:
             still = any(demo.unit == unit for demo in self._found.values())
@@ -1042,8 +1093,7 @@ class Demos:
             with self._lock:
                 # The row stays, so that Start can be pressed again. Being down is trouble from here on.
                 if unit in self._stopped:
-                    self._stopped[unit].pop("run", None)
-                    self._mark(unit)
+                    self._unexcuse(unit)
                     self._save()
             self._journal("%s did not start" % name, who, "start")
             self.refresh()
@@ -1125,6 +1175,100 @@ class Demos:
         log("demos: %s was stopped (%d processes)" % (demo.id, len(demo.procs)))
         self._journal("%s was stopped" % demo.name, who, "stop")
         return _done(None, "%s is stopped." % demo.name)
+
+    # ---- the buttons of a watched service
+
+    def offers(self, spec, entry):
+        """What can be done to this service now: some of "start", "restart" and "stop", in that
+        order. `spec` is its `[[services]]` entry, `entry` what the snapshot says of it. Empty
+        for a service without buttons, for Nadi's own, and while it is starting or stopping."""
+        if spec["key"] not in self.buttons or spec["unit"] in self.own:
+            return []
+        state = entry.get("state")
+        now = ("restart", "stop") if state in _RUNNING_STATES else ("start",) if state in _STOPPED_STATES else ()
+        return [word for word in now if word in spec["buttons"]]
+
+    def act_service(self, key, do, who):
+        """Start, stop or restart the watched service `key`. Returns (http_status, body) with the
+        body a dict as in API.md "Service buttons", without `service`, which the App adds.
+        The key is looked up among the settings' own, and nothing else is done with it."""
+        if not self.buttons:
+            return _service_answer(503, "not-enabled")
+        if do not in ("start", "stop", "restart"):
+            return _service_answer(400, "bad-request")
+        spec = self.buttons.get(key) if isinstance(key, str) else None
+        if spec is None:
+            return _service_answer(404, "no-such-service")
+        if do not in spec["buttons"] or not unit_ok(spec["unit"]) or spec["unit"] in self.own:
+            return _service_answer(409, "not-offered")
+        if not self._acting.acquire(timeout=ACT_WAIT_S):
+            return _service_answer(429, "busy")
+        try:
+            act = {"start": self._service_start, "stop": self._service_stop, "restart": self._service_restart}[do]
+            status, body = act(spec["unit"], clean(spec["label"]) or spec["key"], who)
+        finally:
+            self._acting.release()
+        body.pop("demo", None)
+        return status, body
+
+    def _service_stop(self, unit, name, who):
+        state = self._state(unit)
+        if state in _STOPPED_STATES:
+            return _done(None, "%s is already stopped." % name)
+        self.refresh()
+        with self._lock:
+            demo = next((d for d in self._found.values() if d.unit == unit), None)
+        if demo is not None and self._usable(unit):
+            return self._stop_unit(demo, who)           # it is in the demo list too, and keeps its row there
+        target = Found("unit", unit, "/")
+        target.name = target.project = name
+        return self._end(target, who, service=True)
+
+    def _service_start(self, unit, name, who):
+        if self._state(unit) in _RUNNING_STATES:
+            return _done(None, "%s is already running." % name)
+        with self._lock:
+            entry = dict(self._stopped.get(unit) or {})
+        if entry and not entry.get("service") and self._usable(unit):
+            return self._start_unit(unit, entry, who)   # stopped as a demo: its row turns with it
+        return self._bring_up("start", unit, name, who)
+
+    def _service_restart(self, unit, name, who):
+        if self._state(unit) not in _RUNNING_STATES:
+            return _service_answer(409, "not-running")
+        return self._bring_up("restart", unit, name, who)
+
+    def _bring_up(self, verb, unit, name, who):
+        """`systemctl start` or `restart`, and a look at what came of it. A program that gives up
+        at once is called running by systemd for a moment, so it is looked at twice."""
+        before = self._run_of(unit)
+        res = self.run(["systemctl", "--user", verb, "--", unit], SYSTEMCTL_S)
+        state = self._state(unit)
+        fell = False
+        if state in _RUNNING_STATES:
+            self.sleep(SETTLE_S)
+            state = self._state(unit)
+            fell = state not in _RUNNING_STATES
+        after = self._run_of(unit)
+        with self._lock:
+            # Whether it worked or not, an old stop explains nothing any more.
+            self._unexcuse(unit)
+            self._mark(unit)
+            self._save()
+        self.refresh()
+        done = "started" if verb == "start" else "restarted"
+        # A restart that systemd refused leaves the old run going: that is no restart.
+        fresh = after != before if after and before else res is not None and res[0] == 0
+        if state in _RUNNING_STATES and fresh:
+            log("services: %s was %s" % (unit, done))
+            self._journal("%s was %s" % (name, done), who, verb)
+            return _done(None, "%s is running again." % name)
+        log("services: %s did not %s (systemctl %s, state %s)" % (
+            unit, verb, "gave no answer" if res is None else "exit %s" % res[0], state or "unknown"))
+        self._journal("%s did not %s" % (name, verb), who, verb)
+        slow_one = res is None and state in ("activating", "deactivating")
+        return _service_answer(502, "failed", _STILL_STARTING if slow_one else _FELL_OVER if fell
+                               else _NOT_STARTED if verb == "start" else _NOT_RESTARTED)
 
     # ---- the journal
 

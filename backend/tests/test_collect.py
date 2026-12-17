@@ -350,6 +350,34 @@ class ProcsTests(unittest.TestCase):
         self.assertIsInstance(top["user"], str)
         self.assertNotIn("DO-NOT-LEAK", repr(second))
 
+    def test_two_programs_with_one_name_are_told_apart_by_their_service(self):
+        path = copy_root(self)
+        manager = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/"
+        write(path, "/proc/777/stat", Root(path).all_text("/proc/1234/stat").replace("1234 ", "777 ", 1))
+        write(path, "/proc/1234/cgroup", manager + "helper-bot.service\n")
+        write(path, "/proc/777/cgroup", manager + "helper-web.service/worker\n")
+        services = [{"key": "bot", "scope": "user", "unit": "helper-bot.service"},
+                    {"key": "web", "scope": "user", "unit": "helper-web.service"},
+                    {"key": "health", "scope": "probe", "url": "http://127.0.0.1/"}]
+        rows = {p["pid"]: p for p in collect.ProcsCollector(Root(path), services, uid=1000).sample(50.0)["by_mem"]}
+        self.assertEqual(rows[777]["name"], rows[1234]["name"])
+        self.assertEqual((rows[1234]["service"], rows[777]["service"]), ("bot", "web"))
+        self.assertIsNone(rows[1]["service"])               # no cgroup file to read
+
+    def test_service_key(self):
+        watched = {("user", "app.service"): "mine", ("system", "app.service"): "system", ("system", "box.service"): "box"}
+
+        def key(text):
+            return collect.service_key(text, 1000, watched)
+        self.assertEqual(key("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app.service\n"), "mine")
+        self.assertEqual(key("0::/system.slice/app.service\n"), "system")
+        self.assertEqual(key("1:name=systemd:/x\n0::/system.slice/box.service/inner\n"), "box")
+        for text in (None, "", "garbage", "0::/", "0::/system.slice/docker-1f.scope",
+                     "0::/user.slice/user-1000.slice/session-4.scope",
+                     "0::/user.slice/user-1001.slice/user@1001.service/app.slice/app.service",     # someone else's
+                     "0::/user.slice/user-1000.slice/user@1000.service/app.slice/box.service"):    # not the system's
+            self.assertIsNone(key(text), text)
+
     def test_user_names(self):
         self.assertEqual(collect.parse_passwd("root:x:0:0::/root:/bin/sh\nyou:x:1000:1000::/h:/bin/sh\nbad\n"),
                          {0: "root", 1000: "you"})

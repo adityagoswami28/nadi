@@ -47,6 +47,8 @@ hosts = ["homelab", "homelab.example.ts.net"]
 #   scope  "system"  a systemd unit of the machine     -> needs unit
 #          "user"    a systemd unit of your own user   -> needs unit
 #          "probe"   an HTTP health address to ask     -> needs url, may have expect
+#   buttons  only for scope "user", and only with [actions] below: what may be done to it
+#            from the page, any of ["start", "stop", "restart"]. Leave it out for none.
 # No [[services]] at all: Nadi watches none.
 
 [[services]]

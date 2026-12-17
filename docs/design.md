@@ -125,6 +125,7 @@ bindNote(el, () => ({
   issueKey: "service.photo-library",   // or null. Set: the note may offer "Ask an agent"
   thread: null,                 // or { link, ts }: the note shows "Open the thread" in place of the button
   more: { href: "#/storage", label: "See the chart" },   // or null: one quiet link at the bottom
+  service: { key: "photo-library", name: "Photo library", can: ["start"] },   // or left out: the buttons of a service
 }));
 ```
 
@@ -132,5 +133,10 @@ Behaviour: with a mouse it opens after a short pause on hover and closes when th
 element and the note; with a keyboard it opens on focus and closes on Escape or blur; on touch a tap opens it,
 a tap elsewhere or a second tap closes it. It is placed beside or below its element, never off the screen,
 with a small pointer towards the element. On a narrow screen it is as wide as the page allows (12 px margins).
+A service has buttons only when its settings name some, and the note shows only those that fit its state. Start is
+one press. Stop and Restart open a question in the same place, with the way out on the left. While a press is under
+way one line with the working pulse stands where the buttons were. What came of it is the note itself: its words, its
+tint and the lamp behind it change. Only a try that failed adds a sentence.
+
 While it is open it follows the readings (`getModel` is called again on every reading). Only one is open at a
 time.

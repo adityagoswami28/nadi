@@ -42,6 +42,7 @@ Dev-only endpoints (not part of the API contract):
                                     slow = the same, after 4 seconds
                                     fail = the stop or start fails (502, with a sentence)
                                     off  = this Nadi has no demos (as with no [actions.demos] table)
+                                    The buttons of the watched services follow the same mode
     GET /dev/reset                  forget the made-up threads; bring the demos back as they were, mode ok
     GET /dev/forecast?mode=learning as = what the scenario says (default)
                                     learning = the disk and the battery are both still learning
@@ -139,6 +140,7 @@ class Dev:
         self.agent_events = []          # journal entries for them (and for the demos that were stopped or started)
         self.demos_mode = "ok"          # what Stop and Start do
         self.demo_changes = {}          # demo id -> {"state": "stopped" | "running" | "gone", "ts"}: what was pressed
+        self.service_changes = {}       # service key -> {"state": "active" | "inactive", "ts"}: what was pressed
         self.demo_lock = threading.Lock()   # one stop or start at a time, as on the real server
         self.forecast_mode = "as"       # "learning": every forecast is still learning
 
@@ -149,6 +151,7 @@ class Dev:
                 self.since = time.time()
                 self.threads, self.agent_events = {}, []
                 self.demo_changes = {}
+                self.service_changes = {}
             if stream_mode is not None:
                 self.stream_mode = stream_mode
             self.version += 1
@@ -346,8 +349,9 @@ def _issues(scenario: str, now: float, s: dict, since: float, battery: dict) -> 
         failed = _last_clock(now, 3, 20) + 780
         add("door.cockpit", "crit", "Cockpit is closed", "Nothing is listening on port 9090", now - 1260,
             "Cockpit, a way into the server, is closed.")
-        add("service.photo-library", "warn", "Photo library is not running", "It crashed or could not start", now - 2520,
-            "Photo library is not running.")
+        if "photo-library" not in DEV.service_changes:        # started from its own button: no trouble any more
+            add("service.photo-library", "warn", "Photo library is not running", "It crashed or could not start", now - 2520,
+                "Photo library is not running.")
         add("disk.main", "warn", "Main disk is nearly full", f"{disk['pct']:.0f}% used, {left} left", now - 86400 * 2.2,
             f"The main disk has only {left} left.")
         add("share.photo-drive", "warn", "Photo drive cannot be opened", "The drive is not connected to the server", now - 5400,
@@ -744,7 +748,7 @@ def _services(now: float, trouble: bool) -> list[dict]:
     # auto_restart: does systemd start it again by itself after a crash. restarts: how often it has.
     def svc(key, label, what, scope, since, mem, state="active", ok=True, auto_restart=True, restarts=0):
         return {"key": key, "label": label, "what": what, "scope": scope, "state": state, "ok": ok,
-                "since": round(float(since), 1), "mem": mem, "auto_restart": auto_restart, "restarts": restarts, "stopped_by": None}
+                "since": round(float(since), 1), "mem": mem, "auto_restart": auto_restart, "restarts": restarts, "stopped_by": None, "can": []}
 
     return [
         svc("media-server", "Media server", "Films and series for the living room", "user", BOOT_TS + 41, 1508401152),
@@ -765,13 +769,32 @@ def _services(now: float, trouble: bool) -> list[dict]:
     ]
 
 
+# The services with buttons, as `buttons` in the settings file. The others have the words of their note alone.
+SERVICE_BUTTONS = {"media-server": ("start", "restart"), "photo-library": ("start", "restart", "stop"),
+                   "notes-sync": ("start", "restart", "stop")}
+
+
+def _with_buttons(services: list[dict]) -> list[dict]:
+    """What was pressed laid over the services, and what can be pressed now."""
+    out = []
+    for svc in services:
+        change = DEV.service_changes.get(svc["key"])
+        if change:
+            runs = change["state"] == "active"
+            svc = dict(svc, state=change["state"], ok=runs, since=change["ts"], mem=(svc["mem"] or 212000000) if runs else None,
+                       restarts=0, stopped_by=None if runs else "Asha")
+        now = ("restart", "stop") if svc["state"] == "active" else ("start",)
+        out.append(dict(svc, can=[verb for verb in now if verb in SERVICE_BUTTONS.get(svc["key"], ())]))
+    return out
+
+
 def _watched_demos(demos: dict) -> list[dict]:
     """The demos that are services, as watched services too: one that was stopped from the page is no trouble.
     systemd calls it failed when the program ends with an error code on being told to stop."""
     return [{"key": d["project"], "label": d["name"], "what": "Runs from its project folder", "scope": "user",
              "state": "active" if d["state"] == "running" else "failed", "ok": d["state"] == "running",
              "since": d["since"], "mem": d["mem"], "auto_restart": True, "restarts": 0,
-             "stopped_by": None if d["state"] == "running" else "Asha"}
+             "stopped_by": None if d["state"] == "running" else "Asha", "can": []}
             for d in demos["items"] if d["kind"] == "unit"]
 
 
@@ -870,7 +893,7 @@ def snapshot(now: float | None = None) -> dict:
                 ],
             },
         },
-        "services": _services(now, trouble),
+        "services": _with_buttons(_services(now, trouble)),
         "doors": _doors(trouble),
         "shares": _shares(scenario),
         "jobs": _jobs(now, trouble),
@@ -884,6 +907,7 @@ def snapshot(now: float | None = None) -> dict:
         "actions": {"agent": DEV.agent_mode != "off"},
     })
     snap["actions"]["demos"] = _demos_on(scenario)
+    snap["actions"]["services"] = DEV.agent_mode != "off" and scenario not in ("sparse", "bare")
     snap["demos"] = _demos(now, scenario)
     snap["services"] += _watched_demos(snap["demos"])
 
@@ -933,15 +957,17 @@ def _procs(now: float, scenario: str) -> dict:
     ]
     if scenario == "bare":
         names = [n for n in names if n[0] not in ("tailscaled", "cockpit-ws")]
+    part_of = {"mediaserver": "media-server", "node": "photo-library", "dockerd": "docker", "tailscaled": "tailscaled",
+               "notes-sync": "notes-sync"}
     procs = []
     for i, (name, user, cpu, mem) in enumerate(names):
         c = cpu * (0.5 + _smooth(now, 8 + i, f"p{i}"))
         if busy and i < 3:
             c = [640.0, 212.0, 96.0][i] * (0.8 + 0.3 * _smooth(now, 7, f"pb{i}"))
-        procs.append({"pid": 900 + i * 137, "name": name, "user": user, "cpu_pct": round(c, 1),
+        procs.append({"pid": 900 + i * 137, "name": name, "user": user, "service": part_of.get(name), "cpu_pct": round(c, 1),
                       "mem": int(mem * (0.97 + 0.06 * _smooth(now, 60, f"pm{i}")))})
     if busy:
-        procs.append({"pid": 48211, "name": "ffmpeg", "user": "user", "cpu_pct": round(310 + 40 * _smooth(now, 5, "ff"), 1),
+        procs.append({"pid": 48211, "name": "ffmpeg", "user": "user", "service": "media-server", "cpu_pct": round(310 + 40 * _smooth(now, 5, "ff"), 1),
                       "mem": 842137600})
     return {
         "count": 253 + int(6 * _smooth(now, 30, "pc")),
@@ -1055,6 +1081,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/act/demo" and not PROXY:
             return self._act_demo()
+        if path == "/api/act/service" and not PROXY:
+            return self._act_service()
         if path != "/api/act/agent" or DEV.agent_mode == "off" or PROXY:
             return self._send(405, b"Method Not Allowed\n", "text/plain; charset=utf-8", {"Allow": "GET, HEAD"})
         try:
@@ -1088,6 +1116,46 @@ class Handler(BaseHTTPRequestHandler):
             DEV.version += 1
             DEV.cond.notify_all()
         return self._json({"ok": True, "thread": thread, "existing": False})
+
+    def _act_service(self):
+        """POST /api/act/service: start, stop or restart one watched service. /dev/demos?mode= sets how it goes."""
+        if DEV.agent_mode == "off":
+            return self._send(405, b"Method Not Allowed\n", "text/plain; charset=utf-8", {"Allow": "GET, HEAD"})
+        key = verb = None
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(min(length, 1024)) or b"{}")
+            if isinstance(body, dict):
+                key, verb = body.get("service"), body.get("do")
+        except (ValueError, OSError):
+            pass
+        if not isinstance(key, str) or verb not in ("start", "stop", "restart") or self.headers.get("X-Nadi-Action") != "1":
+            return self._json({"ok": False, "error": "bad-request", "say": "Nadi could not read that request."}, 400)
+        if not DEV.can_act:
+            return self._json({"ok": False, "error": "not-allowed", "say": "This device may not stop or start a service."}, 403)
+
+        def find():
+            return next((s for s in snapshot()["services"] if s["key"] == key), None)
+        svc = find()
+        if svc is None or key not in SERVICE_BUTTONS:
+            return self._json({"ok": False, "error": "no-such-service", "say": "Nadi does not watch a service of that name."}, 404)
+        if verb not in SERVICE_BUTTONS[key]:
+            return self._json({"ok": False, "error": "not-offered", "say": "That button is not switched on for this service."}, 409)
+        with DEV.demo_lock:
+            time.sleep(4.0 if DEV.demos_mode == "slow" else 1.4)
+            if DEV.demos_mode == "fail":
+                return self._json({"ok": False, "error": "failed",
+                                   "say": "It did not %s. Nadi's log on the server says why." % verb}, 502)
+            now = round(time.time(), 1)
+            done = {"start": "started", "stop": "stopped", "restart": "restarted"}[verb]
+            with DEV.cond:
+                DEV.service_changes[key] = {"state": "inactive" if verb == "stop" else "active", "ts": now}
+                DEV.agent_events.append({"ts": now, "level": "info", "kind": "action", "title": "%s was %s" % (svc["label"], done),
+                                         "detail": "Asha asked Nadi to %s it." % verb, "link": None})
+                DEV.version += 1
+                DEV.cond.notify_all()
+        return self._json({"ok": True, "service": find(),
+                           "say": "%s is %s." % (svc["label"], "stopped" if verb == "stop" else "running again")})
 
     def _act_demo(self):
         """POST /api/act/demo: stop or start one demo, with the checks the agent route has."""
@@ -1186,7 +1254,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, "demos_mode": DEV.demos_mode})
         if path == "/dev/reset":
             DEV.threads, DEV.agent_events = {}, []
-            DEV.demos_mode, DEV.demo_changes = "ok", {}
+            DEV.demos_mode, DEV.demo_changes, DEV.service_changes = "ok", {}, {}
             DEV.set()
             return self._json({"ok": True})
         if path == "/dev/forecast":

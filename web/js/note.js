@@ -20,7 +20,7 @@ import { isNum, when, ago } from "./format.js";
 import { icon, levelIcon, LEVEL_WORD } from "./icons.js";
 import { state } from "./store.js";
 import { vitalOfIssue, sectionOfIssue } from "./vitals.js";
-import { me, askAgent, askState, forgetAsks, onActions, threadOf } from "./actions.js";
+import { me, askAgent, askState, forgetAsks, onActions, threadOf, actOnService, serviceState, forgetServiceFailure } from "./actions.js";
 import { revealInRoom, roomOf } from "./rooms.js";
 
 const LEVELS = ["ok", "watch", "warn", "crit", "info", "good"];
@@ -31,6 +31,16 @@ const ASK = { idle: "Ask an agent", calling: "Calling an agent", again: "Ask aga
 const EXPLAIN = "It looks, reports back and proposes a fix. It changes nothing until you answer in the thread.";
 const CALLING = "It opens a thread in T3 Code. This takes a few seconds.";
 const LOOKING = "An agent is looking. Open T3 Code to see the thread.";
+
+// the buttons of a watched service. Start is one press; what interrupts something asks first.
+const DO = {
+  start: { word: "Start", busy: "Starting…" },
+  restart: { word: "Restart", busy: "Restarting…", go: "Restart it",
+    says: "It is gone for a moment and comes back. What it is doing now is cut off." },
+  stop: { word: "Stop", busy: "Stopping…", go: "Stop it",
+    says: "It stops now and stays off until you start it again here, or the server restarts." },
+};
+const ARM_MS = 250;              // "Stop it" does nothing for this long after it appears: a double tap is not a yes
 
 const HOVER_OPEN_MS = 320;       // the short pause before a hover opens the note
 const HOVER_NEXT_MS = 90;        // moving on to the next row while one is open: no need to wait again
@@ -57,6 +67,7 @@ const bound = new WeakMap();     // trigger element -> { el, getModel, key }
 let cur = null;                  // the open note: { el, getModel, key, pinned, how, side, dy, roomy, vw }
 let turned = false;              // the action area has just changed shape under the reader's eyes
 let shown = { key: null, phase: null };      // what the action area last showed, to animate only real changes
+let asking = null;               // the question that is open: { key, verb, at }
 let openTimer = 0, closeTimer = 0, hideTimer = 0, pointTimer = 0;
 let closedAt = -1e9, lastTabAt = -1e9;
 let scrollRaf = 0, sizeRaf = 0;
@@ -134,12 +145,14 @@ function build() {
   p.thread = h("p", { class: "act-thread" }, p.threadLink, p.looking, p.asked);
   p.act = h("div", { class: "note-act", "aria-live": "polite" }, p.ask, p.thread, p.line);
 
+  p.svc = h("div", { class: "note-svc", hidden: true, "aria-live": "polite" });
+
   p.moreLabel = h("span");
   p.more = h("a", { class: "note-more" }, p.moreLabel, icon("chevron"));
 
   // the first line (how serious, and the close button) stays put; everything under it may scroll
   p.head = h("div", { class: "note-head" }, h("p", { class: "note-level" }, p.levelIcon, p.levelWord), p.close);
-  p.body = h("div", { class: "note-in" }, p.title, p.detail, p.since, p.next, p.act, p.more);
+  p.body = h("div", { class: "note-in" }, p.title, p.detail, p.since, p.next, p.svc, p.act, p.more);
   card = h("div", {
     class: "note", id: "note", role: "dialog", tabindex: "-1", hidden: true,
     "aria-labelledby": "note-title", "aria-describedby": "note-detail note-next-text",
@@ -195,6 +208,7 @@ function fill(m) {
   setText(p.nextText, m.next || "");
   p.nextText.hidden = !m.next;
 
+  fillService(m);
   fillAct(m);
 
   const more = m.more && m.more.href && m.more.label ? m.more : null;
@@ -204,6 +218,68 @@ function fill(m) {
     setText(p.moreLabel, more.label);
   }
 }
+
+/** What can be done to a watched service: its buttons, the question one of them asks, or the press under way. */
+function fillService(m) {
+  const svc = m.service || null;
+  const act = svc ? serviceState(svc.key) : null;
+  const working = act?.phase === "working";
+  const may = !!svc && state.actions?.services === true && me.can_act === true;
+  const can = may ? svc.can.filter((verb) => Object.hasOwn(DO, verb)) : [];
+  if (asking && (working || asking.key !== svc?.key || !can.includes(asking.verb))) asking = null;   // it stopped by itself, say
+  const line = !working && act?.phase === "failed" ? act.say : "";
+  const sig = svc && (working || can.length || line)
+    ? JSON.stringify([svc.key, svc.name, working && act.verb, asking?.verb, can, line, !!m.issueKey]) : "";
+  if (p.svc.dataset.sig === sig) return;
+  const fresh = !!p.svc.dataset.sig && !!sig;          // it changed under the reader's eyes
+  const hadFocus = p.svc.contains(document.activeElement);
+  p.svc.dataset.sig = sig;
+  p.svc.hidden = !sig;
+
+  const button = (cls, children, onclick) => {
+    const el = h("button", { type: "button", class: "svc-btn" + cls }, children);
+    el.addEventListener("click", () => { pin(); onclick(); });
+    return el;
+  };
+  const parts = [];
+  if (working) {
+    parts.push(h("p", { class: "svc-busy" }, h("i", { class: "ask-dot", "aria-hidden": "true" }), h("span", { text: DO[act.verb].busy })));
+  } else if (asking) {
+    const { key, verb } = asking;
+    parts.push(
+      h("p", { class: "svc-ask-title", text: `${DO[verb].word} ${svc.name}?` }),
+      h("p", { class: "svc-ask-text", text: DO[verb].says }),
+      h("div", { class: "svc-btns is-even" },
+        button("", "Keep it running", () => { asking = null; turn(); }),
+        button(" is-main", DO[verb].go, () => {
+          if (!asking || performance.now() - asking.at < ARM_MS) return;
+          actOnService(key, verb);
+        })));
+  } else if (sig) {
+    if (can.length) parts.push(h("div", { class: "svc-btns" }, can.map((verb) =>
+      button(verb === "start" && !m.issueKey ? " is-main" : "", [icon(verb), h("span", { text: DO[verb].word })], () => {
+        forgetServiceFailure(svc.key);
+        if (!DO[verb].go) { actOnService(svc.key, verb); return; }
+        asking = { key: svc.key, verb, at: performance.now() };
+        turn();
+      }))));
+    if (line) parts.push(h("p", { class: "act-line", dataset: { kind: "fail" } }, h("span", { class: "act-line-icon", "aria-hidden": "true" }, icon("warn")), h("span", { text: line })));
+  }
+  p.svc.replaceChildren(...parts);
+  p.svc.classList.toggle("is-asking", !!asking);
+  p.svc.classList.remove("is-arriving");
+  if (!fresh) return;
+  turned = true;
+  if (!reducedMotion()) {
+    void p.svc.offsetWidth;
+    p.svc.classList.add("is-arriving");
+  }
+  // The pressed button is gone. The focus goes to the note, never to "Stop it": a held Enter key must not answer it.
+  if (hadFocus) card.focus({ preventScroll: true });
+}
+
+/** Only the note's own state changed: show it, and bring what is new into sight. */
+function turn() { turned = true; refresh(); }
 
 /** The action area: the button, its "calling", the thread it turned into, or the server's sentence. */
 function fillAct(m) {
@@ -493,6 +569,8 @@ function open(b, how) {
   cur = { el: b.el, getModel: b.getModel, key: b.key, pinned: how === "press", how, side: "bottom", dy: 0, left0: EDGE, right0: 0, roomy: false, vw: 0 };
   mount(b.el);
   shown = { key: null, phase: null };
+  asking = null;
+  delete p.svc.dataset.sig;                  // what is in there belongs to the note before
   p.body.style.maxHeight = "";
   p.body.scrollTop = 0;
   card.classList.remove("is-tall", "is-scrolled", "is-end");
@@ -518,6 +596,9 @@ function close() {
   clearTimeout(openTimer); clearTimeout(closeTimer);
   if (!cur) return;
   cur.el.setAttribute("aria-expanded", "false");
+  const key = read(cur)?.service?.key;
+  if (key) forgetServiceFailure(key);
+  asking = null;
   cur = null;
   closedAt = performance.now();
   unwatch();
@@ -665,7 +746,7 @@ function onFocus(e) {
  * Make an element open a note. Hover, focus, tap, Escape and "tap elsewhere" are handled here.
  * getModel() is called each time the note opens (and on every reading while it is open) and
  * returns the note's content, or null for "no note right now". The content:
- *   { level, kicker, title, detail, since, next, selfHeals, issueKey, thread, more }
+ *   { level, kicker, title, detail, since, next, selfHeals, issueKey, thread, more, service }
  * as described in docs/design.md ("The note"). Returns a function that unbinds.
  *
  * An element that is not a button or a link is made reachable by keyboard. When a list is rebuilt

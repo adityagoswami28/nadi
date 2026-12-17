@@ -102,6 +102,32 @@ class WithoutDemosTests(AppCase):
         self.assertEqual(self.started(app), (TASKS, THREADS))            # no new task, no new thread
 
 
+class ServiceButtonTests(AppCase):
+    """A press on a watched service's button, through the App (API.md "Service buttons")."""
+
+    def test_the_answer_and_the_next_snapshot_agree(self):
+        systemd = fixtures.Systemd(self.m)
+        services = {"services": [
+            {"key": "chess", "label": "Chess", "scope": "user", "unit": "chess.service", "buttons": ["start", "stop"]},
+            {"key": "docker", "label": "Docker", "scope": "system", "unit": "docker.service"}]}
+        self.watch = lambda: config.check_watch(services)
+        app = self.app({"allow": ["you@example.com"]})
+        app.demos.run, app.demos.sleep = systemd, lambda seconds: None
+        show = lambda units, user: {unit: systemd.props(unit) for unit in units}        # noqa: E731
+        with mock.patch.object(app_module.slow, "systemctl_show", show):
+            app._task_services()
+            snap = self.snapshot(app)
+            self.assertEqual([s["can"] for s in snap["services"]], [["stop"], []])      # no restart: it was not asked for
+            self.assertEqual(snap["actions"], {"agent": False, "demos": False, "services": True})
+            status, body = app.act_service("chess", "stop", fixtures.WHO)
+            chess = self.snapshot(app)["services"][0]
+            self.assertEqual((status, body["service"]), (200, chess))
+            self.assertEqual((chess["state"], chess["can"]), ("inactive", ["start"]))
+            self.assertTrue(chess["stopped_by"])
+            self.assertEqual(app.act_service("chess", "start", fixtures.WHO)[1]["service"]["can"], ["stop"])
+            self.assertEqual(app.act_service("docker", "stop", fixtures.WHO)[0], 404)
+
+
 class DemosCase(AppCase):
     def app(self, table=None, store=None):
         """As above with `[actions.demos]`. The Finder is the real one, made with the machine's
@@ -138,10 +164,10 @@ class WithDemosTests(DemosCase):
         self.street()
         app = self.app()
         snap = self.snapshot(app)
-        self.assertEqual((snap["actions"], snap["demos"]), ({"agent": False, "demos": True}, {"ts": None, "items": []}))
+        self.assertEqual((snap["actions"], snap["demos"]), ({"agent": False, "demos": True, "services": False}, {"ts": None, "items": []}))
         app._task_doors()
         snap = self.snapshot(app)
-        self.assertEqual(snap["actions"], {"agent": False, "demos": True})
+        self.assertEqual(snap["actions"], {"agent": False, "demos": True, "services": False})
         self.assertIsInstance(snap["demos"]["ts"], float)
         items = snap["demos"]["items"]
         self.assertEqual([(i["kind"], i["project"], i["ports"], i["state"], i["can_start"]) for i in items], [

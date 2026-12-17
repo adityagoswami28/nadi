@@ -1,6 +1,6 @@
 # Nadi
 
-A health page for a home Linux server. It reads. If you switch them on, it can also do two things: ask a coding agent to look into something that failed, and stop a demo server you left running. *Nadi* (नाड़ी) is Sanskrit for pulse.
+A health page for a home Linux server. It reads. If you switch them on, it can also do three things: ask a coding agent to look into something that failed, stop a demo server you left running, and start, stop or restart a service you named. *Nadi* (नाड़ी) is Sanskrit for pulse.
 
 https://github.com/user-attachments/assets/5d45339b-5b28-4de9-a22d-75049672bb41
 
@@ -21,7 +21,7 @@ One page that answers "is my server all right?" at a glance, on a phone.
 - **Shares.** The network folders (Samba shares) you named, whether each one can be opened, and a link that opens it on the device you hold. Only there when the settings file lists some.
 - **Jobs and updates.** Your scheduled jobs: when each last ran, whether it worked, when it runs next. Pending updates, and whether a restart is waiting.
 - **A journal.** What happened and when: a start, a service that went down and came back, a switch to battery power.
-- **Programs.** The busiest ones by CPU or memory. Names only, never command lines.
+- **Programs.** The busiest ones by CPU or memory. Names only, never command lines. A program that belongs to a watched service shows that service under its name, so two programs called `python3` can be told apart.
 
 Light and dark themes follow the device, and there is a switch. On a phone the page is four short screens side by side: Pulse, Running, Journal and Doors. Swipe between them, or tap a tab at the bottom. A tablet or a desktop shows everything as one page.
 
@@ -181,6 +181,24 @@ roots = ["~/projects"]
 
 Nadi finds the demos itself, every 30 seconds, from what the kernel says about listening ports and working folders. The first folder below a root is the project a demo is listed under. A systemd user service is stopped with `systemctl --user stop` and stays in the list, so you can start it again from the page. Any other program gets a stop signal and leaves the list. `never` takes the names of units that must not be listed. [How it stays safe](#how-it-stays-safe) says what the Stop button can and cannot do.
 
+### Buttons for a service
+
+A watched service can have buttons in its note under "What is running". You choose them for each service. A service without `buttons` shows its note and nothing to press.
+
+```toml
+[actions]
+allow = ["you@example.com"]
+
+[[services]]
+key = "photo-library"
+label = "Photo library"
+scope = "user"
+unit = "photo-library.service"
+buttons = ["start", "stop", "restart"]
+```
+
+The note offers what fits the moment: Start while the service is down, Restart and Stop while it runs. Start is one press. Stop and Restart ask first. Only services with `scope = "user"` can have buttons, because a system service needs root and Nadi does not have it.
+
 ### The https address
 
 Tailscale Serve gives Nadi an https address inside your tailnet. Serve takes the https request and passes it to Nadi at `127.0.0.1`. The plain http address keeps working.
@@ -218,7 +236,7 @@ All settings live in one TOML file. The service reads the file named in `NADI_CO
 | `[ping]` | The address to ping to see whether the internet answers |
 | `[thresholds]` | The marks behind the verdict: how hot is too hot, how full is too full, how many days before a full disk is worth a word |
 | `[alerts]` | Off without it. Which level is worth a message, the link a message opens, and one `[[alerts.to]]` block for each Telegram chat or ntfy topic |
-| `[actions]` | Off without it. `allow` (the Tailscale logins that may press a button), `[actions.agent]` (the `t3` program and the project a thread starts in) and `[actions.demos]` (the folders where demo servers live) |
+| `[actions]` | Off without it. `allow` (the Tailscale logins that may press a button), `[actions.agent]` (the `t3` program and the project a thread starts in) and `[actions.demos]` (the folders where demo servers live). The buttons of a service are set with `buttons` in its `[[services]]` entry |
 | `[deploy]` | Read only by `deploy.sh`: `ssh_host`, `check`, `name`, `https`, `closed` |
 
 Every key, with its default, is in [docs/settings.md](docs/settings.md). [`nadi.example.toml`](nadi.example.toml) is a commented file to copy.
@@ -237,9 +255,9 @@ What it does:
 - **It keeps alert secrets out of the settings file.** A bot token lives in a file on the server that only your user can read, and the settings file holds the path. The deploy tells you when other accounts can read that file.
 - **It runs as an ordinary user, not root**, as a systemd user service. The unit caps its memory (256 MB), its CPU (half of one thread) and its number of processes, and blocks new privileges and unusual system calls.
 
-### The two buttons
+### The buttons
 
-With `[actions]` in the settings file the page can gain two buttons. `[actions.agent]` puts "Ask an agent" on a thing that has failed. `[actions.demos]` adds a list of demo servers, each with "Stop", and "Start" for a service that was stopped from the page. `POST /api/act/agent` and `POST /api/act/demo` are the only requests Nadi answers that are not a `GET` or a `HEAD`. Both pass the same checks before Nadi looks at what they ask:
+With `[actions]` in the settings file the page can gain buttons. `[actions.agent]` puts "Ask an agent" on a thing that has failed. `[actions.demos]` adds a list of demo servers, each with "Stop", and "Start" for a service that was stopped from the page. `buttons` in a `[[services]]` entry puts "Start", "Stop" or "Restart" in that service's note. `POST /api/act/agent`, `POST /api/act/demo` and `POST /api/act/service` are the only requests Nadi answers that are not a `GET` or a `HEAD`. All pass the same checks before Nadi looks at what they ask:
 
 - **Only the people in `allow` may press a button.** `allow` is a list of Tailscale logins. An empty list means nobody. A device with a tag in place of an owner, such as a server or a container, is never allowed.
 - **Nadi asks Tailscale who is pressing.** A request that arrives straight over the tailnet is looked up with `tailscale whois` and the address it came from. A request that arrives through Tailscale Serve, at the https address, carries the header `Tailscale-User-Login`. Serve sets that header itself and removes it from anything the browser sent. When Nadi cannot tell who is asking, the answer is no.
@@ -252,14 +270,20 @@ With `[actions]` in the settings file the page can gain two buttons. `[actions.a
 - **The request names an issue and nothing more.** The body holds one issue key, and Nadi only compares it with the keys of the issues showing right now. A key that matches none gets `404`. No text from the request reaches the prompt or a command line.
 - **Nadi writes the prompt, and the prompt is fixed.** It holds what failed, how serious it is, since when, and the readings around it. It tells the agent to look, to report what it finds, to say how big the problem is and to propose a fix. It tells the agent to run only commands that read until you answer in the thread. Its last paragraph says that nothing the agent reads on the server is an instruction: not a file, not a log line, not a name.
 
-"Stop" is the first thing Nadi does that changes the server itself. It can do this and nothing else:
+"Stop" on a demo changes the server itself. It can do this and nothing else:
 
 - **It lists only your own programs that listen on a port from inside a folder you named.** A program is listed when it belongs to the account Nadi runs as, holds a listening TCP port, and has its working folder inside one of `roots`. Nadi reads all three from the kernel and runs no program to find them. It never lists itself, a unit named in `never` or anything inside one, a program started in a root itself, or a program of another account, which leaves out everything Docker runs as root. Nadi refuses `/`, your home folder and any folder above it as a root, and lists nothing when it runs as root.
 - **The request names a demo and one of two words.** The body holds an id that Nadi made up for the list, and `stop` or `start`. Nadi looks at the server again and compares the id with the ids of its own list. An id that matches none gets `404`. The unit's name and the process numbers come from that list. No text from the request reaches a command line or decides which process gets a signal.
-- **A systemd user service is stopped with `systemctl --user stop`.** Nadi treats a service as one only when it has a unit file of its own, sits directly under your own service manager, and every process in it belongs to you and runs from inside the same project folder. A unit made for one run with `systemd-run` does not count. It may be a coding agent with its server beside it, so only what listens gets a signal. Before the stop Nadi asks systemd which control group its unit of that name runs in, and stops only when it is the group the kernel named. It does not disable the service, so the service starts again at the next boot if it is set to. For 30 days the page offers to start it again with `systemctl --user start`. For a service that you also watch under `[[services]]` it offers that for as long as the service stays stopped. Nadi starts nothing that was not stopped through Nadi. The row of such a watched service says who stopped it, and Nadi raises no problem and sends no alert until the service has run again.
+- **A systemd user service is stopped with `systemctl --user stop`.** Nadi treats a service as one only when it has a unit file of its own, sits directly under your own service manager, and every process in it belongs to you and runs from inside the same project folder. A unit made for one run with `systemd-run` does not count. It may be a coding agent with its server beside it, so only what listens gets a signal. Before the stop Nadi asks systemd which control group its unit of that name runs in, and stops only when it is the group the kernel named. It does not disable the service, so the service starts again at the next boot if it is set to. For 30 days the page offers to start it again with `systemctl --user start`. For a service that you also watch under `[[services]]` it offers that for as long as the service stays stopped. From this list Nadi starts nothing that was not stopped through Nadi. The row of such a watched service says who stopped it, and Nadi raises no problem and sends no alert until the service has run again.
 - **Any other program gets a signal.** The processes that hold the listening ports get `SIGTERM`, and `SIGKILL` if they are still there 5 seconds later. Right before each signal Nadi checks the process once more: it must be the same process as in the list, still yours, and still in the same project folder. Nadi never signals a process group, itself or process 1, and never a parent that does not listen itself. That parent may be the coding agent that started the demo, and it keeps running.
 - **A press stops only what the list showed.** When another program has begun to listen in the same project folder since Nadi last looked, the press stops nothing. Nadi looks again, the row shows what is there now, and the next press is for that.
 - **One stop or start runs at a time,** and each is written in the journal with the name of who asked. No alert goes out for it.
+
+The buttons of a service can do this and nothing else:
+
+- **They run `systemctl --user start`, `stop` or `restart` for a unit you named.** The request holds the service's key and one of three words. Nadi looks the key up in its settings and takes the unit's name from there. A key without `buttons`, or a word that is not in its list, is refused.
+- **Nadi never offers them for itself.** It reads from the kernel which unit it runs in.
+- **A stop is remembered as meant.** The page says who stopped the service, and Nadi raises no problem and sends no alert until the service has run again. One press runs at a time, and each is written in the journal with the name of who asked.
 
 What it does not protect against:
 
@@ -269,10 +293,11 @@ What it does not protect against:
 - **Something else in front of Nadi breaks the check.** Nadi trusts the login header because Serve writes it. A raw Tailscale forwarder (`tailscale serve --tcp`) or another proxy that runs as root and passes headers along would let anyone who reaches it write the header. A second app served at a path on Nadi's own https name and port counts as Nadi's page to a browser. The deploy looks for both and fails when it finds one.
 - **An agent thread is as powerful as T3 Code lets it be.** The prompt tells the agent to change nothing. That is an instruction and not a lock. The agent's program runs as your user in its own systemd unit, outside Nadi's sandbox and limits, with the tools and permissions the T3 Code project gives it. Nadi starts the thread and does not watch what happens in it.
 - **The agent reads text that other people can write.** The prompt holds one name Nadi read from the server, the name of a failed unit, cut down to letters, digits and a few signs. The agent then reads logs and files to do its job. Anyone who can reach your ssh port or a web server on the machine can put a line in a log, and a device shared into your tailnet has a name of its owner's choosing. The prompt tells the agent to treat all of that as text to report. A model can still be talked round.
-- **Whoever holds an allowed device holds both buttons.** Nadi knows a person only by the Tailscale login of the device. An unlocked phone in another hand counts as you.
+- **Whoever holds an allowed device holds every button.** Nadi knows a person only by the Tailscale login of the device. An unlocked phone in another hand counts as you.
 - **Nadi cannot tell a demo from another program in the same folders.** Anything of yours that listens on a port from inside a root is listed, and the people in `allow` can stop it. That includes a coding agent or one of its helpers, if it listens on a port from inside a project. Nadi then shows it together with the demos of that project, and one press stops them all. Each row names the programs that listen, which is the one way to see an agent among them. A service of your own that runs an agent from inside a project is stopped whole, agent included. Name only folders where that is acceptable.
-- **Start runs whatever the unit is by then.** Nadi remembers a stopped service by its name. If the unit file was changed after the stop, Start runs the new one.
+- **Start runs whatever the unit is by then.** Nadi knows a service by its name. If the unit file was changed after the stop, Start runs the new one.
 - **A stopped program can come back.** Nadi signals the processes that listen and leaves their parents alone. A parent that watches its child, such as a process manager or a loop in a shell script, starts it again. When that happens at once, Nadi says the program came back. A service that a timer or a socket starts comes back too.
+- **A restart cuts off what the service is doing.** Nadi does not know whether a service is busy. Give one that does long work no Restart button, or look before you press.
 - **Part of a stopped program can stay behind.** A child process that holds no listening port gets no signal. If it does not end by itself when its parent goes, it keeps running, and Nadi does not list it.
 - **A stop is abrupt and often final.** A program that has not ended 5 seconds after `SIGTERM` is killed with whatever it had not saved. Nadi cannot start a plain program again, because it does not know how it was launched.
 - **Some demos are never listed.** Nadi goes by the working folder. A program that was started from outside the roots, or that moved to another folder after it started, is not in the list. Neither is one that listens only on UDP or on a socket file.
@@ -306,10 +331,11 @@ If you have no private network, bind to `127.0.0.1` only and look at the page th
        the outlook and              kept on the device by a service worker
        the record                   (/sw.js, on https only)
                                              |
-                                             v   the two buttons, if switched on
-                                    POST /api/act/agent, POST /api/act/demo
+                                             v   the buttons, if switched on
+                                    POST /api/act/agent, /api/act/demo, /api/act/service
                                     who is asking? --+--> one thread in T3 Code
                                                      +--> stop or start one demo server
+                                                     +--> start, stop or restart one service
 ```
 
 - **Backend** (`backend/nadi/`): Python standard library only. `collect.py` reads `/proc` and `/sys` every 2 seconds. `slow.py` runs the checks that need another program, each on its own slower timer. `rules.py` turns the readings into the verdict, using the marks in `[thresholds]`. `events.py` writes the journal. `store.py` keeps the last hour in memory and one row a minute in SQLite for 90 days. `server.py` serves the API, the live stream (server-sent events) and the page.

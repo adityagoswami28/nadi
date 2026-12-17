@@ -1,4 +1,4 @@
-"""The HTTP side: the API, the event stream, the static frontend, and the two actions.
+"""The HTTP side: the API, the event stream, the static frontend, and the three actions.
 
 Plain HTTP for use inside a private network (a Tailscale tailnet), with no login, so it
 is strict about what it does: a Host allowlist (against DNS rebinding), safe static file
@@ -6,9 +6,10 @@ lookup, and security headers on every response. No request value ever reaches a 
 a prompt, or a file path outside the web folder.
 
 Reading is all it does unless the settings file switches actions on. Then, and only
-then, it also answers two requests: `POST /api/act/agent`, which asks a coding agent to
-look into one issue (actions.py), and `POST /api/act/demo`, which stops or starts one
-demo server (demos.py). Both go through the same checks (see `_act` below). Every other
+then, it also answers three requests: `POST /api/act/agent`, which asks a coding agent to
+look into one issue (actions.py), `POST /api/act/demo`, which stops or starts one demo
+server, and `POST /api/act/service`, which starts, stops or restarts one watched service
+(both demos.py). All go through the same checks (see `_act` below). Every other
 method, and every POST on a Nadi without actions, gets 405.
 """
 
@@ -67,9 +68,11 @@ STREAM_TIMEOUT_S = 20      # an event-stream client that stopped reading
 PING_EVERY_S = 15.0
 ACT_PATH = "/api/act/agent"
 DEMO_PATH = "/api/act/demo"
+SERVICE_PATH = "/api/act/service"
 ACT_BODY_MAX = 1024        # the longest body an action may have; a longer one is never read
 ACT_ISSUE_MAX = 128        # the longest issue key
 ACT_DEMO_MAX = 40          # the longest id of a demo
+ACT_SERVICE_MAX = 64       # the longest key of a service
 BODY_TIMEOUT_S = 6.0       # the whole body must arrive within this, however slowly it drips
 DRAIN_S = 1.0              # before a refusal, what the client already sent is read for this long at most
 
@@ -307,7 +310,7 @@ class Handler(BaseHTTPRequestHandler):
         self._handle(True)
 
     def do_POST(self):
-        # Two POSTs exist, and only on a Nadi whose settings file switches actions on.
+        # Three POSTs exist, and only on a Nadi whose settings file switches actions on.
         # Without that this is the same 405 every other method gets, exactly as in 1.0.
         if not actions.is_on(self._actions()):
             self._not_allowed()
@@ -339,9 +342,10 @@ class Handler(BaseHTTPRequestHandler):
     # ---- the actions
 
     def _act(self):
-        """`POST /api/act/agent` and `POST /api/act/demo` (API.md "Actions" and "Demos").
+        """`POST /api/act/agent`, `/api/act/demo` and `/api/act/service` (API.md "Actions",
+        "Demos" and "Service buttons").
 
-        Both requests pass the same checks, here, before either is looked at for what it
+        All pass the same checks, here, before any is looked at for what it
         asks. The checks run from the cheapest and widest to the narrowest, and the body is
         read last, only for a caller who may act:
           1. the Host allowlist, as for GET (a page on another site that points a name at Nadi);
@@ -356,17 +360,17 @@ class Handler(BaseHTTPRequestHandler):
           7. who is asking: a device of a person in `[actions] allow` (who.py);
           8. the body: a JSON object.
         What the body names is then handed on: an issue key to actions.Agent.ask, a demo's
-        id and one of two words to demos.Demos.act. Each only compares the name with Nadi's
+        id and one of two words to demos.Demos.act, a service's key and one of three words to
+        App.act_service. Each only compares the name with Nadi's
         own list. Nothing else from the request is used for anything.
         """
         self.close_connection = True                   # one action, one connection: nothing is left to misread
         if not self._host_ok():
             self._send(403, b"Forbidden\n")
             return
-        if self.path not in (ACT_PATH, DEMO_PATH):
+        if self.path not in (ACT_PATH, DEMO_PATH, SERVICE_PATH):
             self._not_allowed()
             return
-        demo = self.path == DEMO_PATH
 
         length = (self.headers.get("Content-Length") or "").strip()
         if (len(self.headers.get_all("Content-Length") or []) != 1 or not length.isascii()
@@ -386,8 +390,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         asker = self._who()
         if asker.get("can_act") is not True:
-            self._refuse(403, "not-allowed", "This device may not stop or start a demo." if demo
-                         else "This device may not ask an agent.", length)
+            self._refuse(403, "not-allowed", {
+                DEMO_PATH: "This device may not stop or start a demo.",
+                SERVICE_PATH: "This device may not stop or start a service.",
+            }.get(self.path, "This device may not ask an agent."), length)
             return
 
         body = self._read_body(length)
@@ -400,8 +406,10 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             self._refuse(400, "bad-request", "Nadi could not read that request.")
             return
-        if demo:
+        if self.path == DEMO_PATH:
             self._act_demo(data, asker)
+        elif self.path == SERVICE_PATH:
+            self._act_service(data, asker)
         else:
             self._act_agent(data, asker)
 
@@ -438,6 +446,23 @@ class Handler(BaseHTTPRequestHandler):
                 status, answer = stopper.act(demo, "stop" if do == "stop" else "start", asker)
         except Exception as exc:                       # noqa: BLE001 - a bug must not take the server down
             log_once("demo:%s" % type(exc).__name__, "stopping or starting a demo failed (%s: %s)"
+                     % (type(exc).__name__, exc))
+            status, answer = 502, {"ok": False, "error": "failed",
+                                   "say": "That did not work. Nadi's log on the server says why."}
+        self._json(app_dumps(answer), False, status)
+
+    def _act_service(self, data, asker):
+        """The body of `POST /api/act/service`: two short texts, a service's key and one of three
+        words. The key is only looked up among the keys of the settings file (demos.Demos.act_service)."""
+        key, do = data.get("service"), data.get("do")
+        if (not isinstance(key, str) or not 0 < len(key) <= ACT_SERVICE_MAX
+                or not isinstance(do, str) or do not in ("start", "stop", "restart")):
+            self._refuse(400, "bad-request", "Nadi could not read that request.")
+            return
+        try:
+            status, answer = self.server.app.act_service(key, do, asker)
+        except Exception as exc:                       # noqa: BLE001 - a bug must not take the server down
+            log_once("service:%s" % type(exc).__name__, "a service button failed (%s: %s)"
                      % (type(exc).__name__, exc))
             status, answer = 502, {"ok": False, "error": "failed",
                                    "say": "That did not work. Nadi's log on the server says why."}

@@ -186,6 +186,13 @@ class Systemd:
             if self.on_stop:
                 self.on_stop(unit)
             return 0, "", ""
+        if verb == "restart":
+            if not self.starts:
+                return 1, "", "Failed to restart %s: boom" % unit
+            self.begin(unit)
+            if self.on_start:
+                self.on_start(unit)
+            return 0, "", ""
         if verb == "start":
             if not self.starts:
                 return 1, "", "Failed to start %s: boom" % unit
@@ -1544,6 +1551,136 @@ class OnPurposeTests(ListCase):
 
 
 # ---------------------------------------------------------------- stopping a process
+
+class ServiceButtonTests(ListCase):
+    """The buttons of a watched service: `buttons` of a `[[services]]` entry (act_service)."""
+
+    ASHA = {"name": "Asha"}
+
+    def spec(self, key="chess", unit="chess.service", buttons=("start", "stop", "restart"), **more):
+        return dict({"key": key, "label": key.capitalize(), "scope": "user", "unit": unit, "buttons": list(buttons)},
+                    **more)
+
+    def buttons(self, *specs, roots=None, store=None, own=()):
+        self.systemd = Systemd(self.m)
+        self.store = store or Store(":memory:")
+        self.addCleanup(self.store.close)
+        table = {"demos": {"roots": roots, "never": []} if roots else None}
+        made = demos.Demos(table, self.store, self.m.root, run=self.systemd, services=specs or (self.spec(),),
+                           own=own, finder=self.finder() if roots else None)
+        self.clock = [NOW]
+        made.clock = made.mono = lambda: self.clock[0]
+        made.sleep = self.sleep
+        return made
+
+    def excused(self, made, unit="chess.service"):
+        return made.stopped_by(unit, self.systemd.props(unit), made.begin_look())[0]
+
+    def test_start(self):
+        made = self.buttons()
+        self.systemd.active["chess.service"] = "inactive"
+        self.assertEqual(made.act_service("chess", "start", self.ASHA),
+                         (200, {"ok": True, "say": "Chess is running again."}))
+        self.assertEqual(self.systemd.ran("start"), [["systemctl", "--user", "start", "--", "chess.service"]])
+        self.assertEqual(self.events()[0][2:], ("Chess was started", "Asha asked Nadi to start it."))
+
+    def test_stop_is_on_purpose_until_it_runs_again(self):
+        made = self.buttons()
+        self.assertEqual(made.act_service("chess", "stop", self.ASHA), (200, {"ok": True, "say": "Chess is stopped."}))
+        self.assertEqual(self.excused(made), "Asha")
+        self.assertEqual(made.view()["items"], [])                  # it is no demo, so no row in that list
+        self.systemd.begin("chess.service", "failed", "exit-code")  # started by hand, and crashed
+        self.assertIsNone(self.excused(made))
+        self.assertEqual(made._stopped, {})
+
+    def test_a_stop_is_remembered_across_a_restart_of_nadi(self):
+        made = self.buttons()
+        made.act_service("chess", "stop", self.ASHA)
+        kept = self.systemd
+        again = self.buttons(store=self.store)
+        self.systemd = again.run = kept
+        self.assertEqual(self.excused(again), "Asha")
+
+    def test_a_start_ends_the_excuse_also_when_it_fails(self):
+        made = self.buttons()
+        made.act_service("chess", "stop", self.ASHA)
+        self.systemd.starts = False
+        status, body = made.act_service("chess", "start", self.ASHA)
+        self.assertEqual((status, body["error"]), (502, "failed"))
+        self.assertIsNone(self.excused(made))
+        self.assertEqual(self.events()[0][2], "Chess did not start")
+
+    def test_one_that_falls_over_right_after_the_start_is_said_to(self):
+        made = self.buttons()
+        self.systemd.active["chess.service"] = "inactive"
+        made.sleep = lambda seconds: self.systemd.active.update({"chess.service": "failed"})
+        status, body = made.act_service("chess", "start", self.ASHA)
+        self.assertEqual((status, body["say"]), (502, demos._FELL_OVER))
+
+    def test_restart(self):
+        made = self.buttons()
+        before = self.systemd.run_of("chess.service")
+        self.assertEqual(made.act_service("chess", "restart", self.ASHA)[0], 200)
+        self.assertNotEqual(self.systemd.run_of("chess.service"), before)
+        self.assertEqual(self.events()[0][2], "Chess was restarted")
+        self.systemd.starts = False                                 # refused: the old run simply goes on
+        self.assertEqual(made.act_service("chess", "restart", self.ASHA)[0], 502)
+        self.systemd.active["chess.service"] = "inactive"
+        self.assertEqual(made.act_service("chess", "restart", self.ASHA)[1]["error"], "not-running")
+
+    def test_what_is_done_already_is_fine(self):
+        made = self.buttons()
+        self.assertEqual(made.act_service("chess", "start", self.ASHA)[1]["say"], "Chess is already running.")
+        self.systemd.active["chess.service"] = "inactive"
+        self.assertEqual(made.act_service("chess", "stop", self.ASHA)[1]["say"], "Chess is already stopped.")
+        self.assertEqual(self.systemd.ran("start") + self.systemd.ran("stop"), [])
+
+    def test_what_is_refused_never_reaches_systemctl(self):
+        made = self.buttons(self.spec(buttons=["start"]), self.spec("nadi", "nadi.service"),
+                            {"key": "wiki", "label": "Wiki", "scope": "user", "unit": "wiki.service"},
+                            own=["nadi.service"])
+        for key, do, status, error in (("chess", "stop", 409, "not-offered"), ("nadi", "restart", 409, "not-offered"),
+                                       ("wiki", "stop", 404, "no-such-service"), ("ssh.service", "stop", 404, "no-such-service"),
+                                       (None, "stop", 404, "no-such-service"), ("chess", "kill", 400, "bad-request"),
+                                       ("chess", None, 400, "bad-request")):
+            got, body = made.act_service(key, do, self.ASHA)
+            self.assertEqual((got, body["error"], body["ok"]), (status, error, False), (key, do))
+            self.assertTrue(body["say"].endswith("."))
+        self.assertEqual(self.systemd.calls, [])
+
+    def test_without_buttons_nothing_runs(self):
+        made = self.buttons({"key": "wiki", "label": "Wiki", "scope": "user", "unit": "wiki.service"})
+        self.assertFalse(made.on)
+        self.assertEqual(made.act_service("wiki", "stop", self.ASHA)[0], 503)
+        self.assertEqual(self.systemd.calls, [])
+
+    def test_only_what_fits_the_state_is_offered(self):
+        spec = self.spec()
+        made = self.buttons(spec, self.spec("nadi", "nadi.service"), own=["nadi.service"])
+        for state, want in (("active", ["restart", "stop"]), ("inactive", ["start"]), ("failed", ["start"]),
+                            ("activating", []), ("deactivating", []), ("missing", []), (None, [])):
+            self.assertEqual(made.offers(spec, {"state": state}), want, state)
+        self.assertEqual(made.offers(dict(spec, buttons=["restart"]), {"state": "active"}), ["restart"])
+        self.assertEqual(made.offers(self.spec("nadi", "nadi.service"), {"state": "active"}), [])
+
+    def test_one_press_at_a_time(self):
+        made = self.buttons()
+        self.addCleanup(setattr, demos, "ACT_WAIT_S", demos.ACT_WAIT_S)
+        demos.ACT_WAIT_S = 0.01
+        with made._acting:
+            self.assertEqual(made.act_service("chess", "stop", self.ASHA)[0], 429)
+
+    def test_a_service_that_is_a_demo_too_keeps_its_row(self):
+        self.m.proc(300, PROJECTS + "/chess", [8420], group=service("chess.service"))
+        made = self.buttons(roots=[PROJECTS])
+        made.refresh()
+        self.assertEqual(made.act_service("chess", "stop", self.ASHA)[0], 200)
+        self.assertEqual([i["state"] for i in made.view()["items"]], ["stopped"])
+        self.assertEqual(self.excused(made), "Asha")
+        self.systemd.on_start = lambda unit: self.m.proc(301, PROJECTS + "/chess", [8420], group=service(unit))
+        self.assertEqual(made.act_service("chess", "start", self.ASHA)[0], 200)
+        self.assertEqual([i["state"] for i in made.view()["items"]], ["running"])
+
 
 class ProcessTests(ListCase):
     def game(self):

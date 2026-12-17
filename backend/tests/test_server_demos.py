@@ -413,3 +413,56 @@ class DemoEndToEndTests(base.ServerCase, fixtures.ListCase):
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+class ServiceRouteTests(base.ServerCase):
+    """`POST /api/act/service`: the same checks, and then a key and one of three words."""
+
+    BODY = b'{"service":"chess","do":"restart"}'
+
+    def setUp(self):
+        super().setUp()
+        self.app.watch = {"actions": actions.check_settings(DemoRouteTests.ALLOW)}
+        self.asked = []
+        self.app.act_service = self.answer
+        who.forget()
+        self.addCleanup(who.forget)
+        trust_serve(self)
+
+    def answer(self, key, do, asker):
+        self.asked.append((key, do, asker["name"]))
+        return 200, {"ok": True, "service": {"key": key}, "say": "Chess is running again."}
+
+    def post(self, body=BODY, drop=(), **headers):
+        hdrs = dict(HEADERS, **{name.replace("_", "-"): value for name, value in headers.items()})
+        for name in drop:
+            del hdrs[name]
+        resp, raw = self.get("/api/act/service", method="POST", headers=hdrs, host="homelab:10800", body=body)
+        return resp.status, raw
+
+    def test_the_key_the_word_and_who_asked_are_handed_on(self):
+        status, raw = self.post()
+        self.assertEqual((status, json.loads(raw)["service"]), (200, {"key": "chess"}))
+        self.assertEqual(self.asked, [("chess", "restart", "Asha")])
+
+    def test_what_is_refused_never_gets_that_far(self):
+        for body in (b"", b"[]", b"{}", b'{"service":"chess"}', b'{"service":"chess","do":"kill"}',
+                     b'{"service":"chess","do":["stop"]}', b'{"service":7,"do":"stop"}', b'{"service":"","do":"stop"}',
+                     b'{"service":"' + b"x" * 65 + b'","do":"stop"}'):
+            self.assertEqual(self.post(body=body)[0], 400, body)
+        self.assertEqual(self.post(drop=("X-Nadi-Action",))[0], 400)
+        self.assertEqual(self.post(Origin="https://evil.example")[0], 403)
+        status, raw = self.post(Tailscale_User_Login="sam@example.com")
+        self.assertEqual((status, json.loads(raw)["say"]), (403, "This device may not stop or start a service."))
+        self.assertEqual(self.asked, [])
+
+    def test_without_actions_it_is_a_405(self):
+        self.app.watch = {"actions": actions.check_settings(None)}
+        self.assertEqual(self.post()[0], 405)
+
+    def test_a_bug_is_a_502(self):
+        def broken(*_args):
+            raise RuntimeError("boom")
+        self.app.act_service = broken
+        status, raw = self.post()
+        self.assertEqual((status, json.loads(raw)["error"]), (502, "failed"))

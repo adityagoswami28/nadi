@@ -24,10 +24,64 @@ Look at the page before designing: run the mock in `trouble` and `calm` and read
   "Needs a look", "Act now" (`tiles.js`), and "Good news" for recoveries.
 - **Small screen first.** Design at 360 to 430 px wide, then check 768 and 1280. Anything tappable is at least
   44 px high. Nothing may make the page scroll sideways. Respect the safe-area insets (`--safe-*`). Text stays
-  at 14 px or more for anything a person must read. Test long labels and empty states (`sparse`, `bare`).
+  at 14 px or more for anything a person must read. Labels are the exception: a kicker, a status word, an
+  axis word or a tab's name may be smaller, and never under 11 px. Test long labels and empty states
+  (`sparse`, `bare`).
 - **Accessible.** Real buttons and links, visible focus, `aria-live` only where a person must hear a change,
   works with the keyboard, readable by a screen reader. A hover-only feature is a bug: touch and keyboard
   must reach the same thing.
+
+## The layout
+
+The page is written once, in `web/index.html`, and shown three ways.
+
+- **Phone, under 768 px.** The page is four rooms side by side. Pulse holds the lotus, the verdict and the
+  vitals. Running holds what is running, the demos and the busy programs. Journal holds the night shift and the
+  journal. Doors holds the shared folders, the machine, the ways in and the foot. A swipe sideways or a tab at
+  the bottom of the screen moves between the rooms, and each room scrolls on its own. `web/js/rooms.js` moves
+  the sections into the rooms, and back when the window grows. Its `PLAN` says which section lives in which
+  room. A tab shows the level's icon when its room holds an issue. In the three other rooms the verdict's icon
+  and word take the place of the name in the top bar, and a tap on them leads back to Pulse.
+- **Tablet, 768 to 1023 px.** The lotus beside the verdict, with the machine under the lotus. Then the
+  vitals, the sections in two columns and the ways in.
+- **Desktop, 1024 px and wider.** The lotus, the verdict and the machine stay in a column on the left while
+  the rest scrolls. The sections stand in two columns from 1180 px, the width of a tablet held sideways.
+  Between 1024 and 1179 px the lotus column leaves them too narrow for that, so they stand in one column and
+  the ways in go two by two.
+
+Rules for the sections:
+
+- **Two columns are two stacks.** The left one holds what is running, the shared folders and the journal. The
+  right one holds the night shift, the demos and the busy programs. Each is a `.sections-col`, so a short card
+  never leaves a hole beside a tall one. Do not lay the sections out in rows again. On one column the `order`
+  values in `app.css` put the sections back in the order of the page.
+- **The journal ends its column level with the other.** It is the one list that can be longer or shorter. In
+  two columns it shows the number of entries that brings the two ends closest, and never fewer than four
+  (`fitJournal` in `sections.js`). On one column and in the rooms it shows seven. A journal with too few
+  entries cannot reach, and the two stacks then end unevenly.
+- **The ways in are the last thing before the foot.** They are one row of four wherever the sections stand in
+  two columns, and two by two elsewhere.
+- **The machine** stands under the lotus from a tablet up. On a desktop it shows as many lines as the window
+  has room for. On a tablet it shows the lines that fit beside the issues. On a phone it is a heading in
+  the Doors room. A tap on the heading unfolds or folds it everywhere.
+- **A section says its state before it lists anything.** What is running is a shelf of lamps, lit while a
+  service runs. The night shift is one chart: a day back and a day ahead, with now in the middle. Its names
+  take the width that the three words of the axis can spare, measured on the card itself. Uptime is a
+  tile beside the six vitals. What lies behind each (a lamp, a job, the thirty days) opens in the note or in
+  the sheet.
+
+A new section needs a place in one of the two stacks in `index.html`, an `order` value in `app.css` and a room
+in `PLAN` in `rooms.js`. If it can hold an issue, it also needs a line in `ROOM_OF_SECTION` there, so the right
+tab shows the mark.
+
+In a room on an iPhone, anything drawn on top of a part that never stops moving needs a layer of its own.
+Without one, Safari paints it underneath and it is gone. The number in the centre of the lotus has such a
+layer (`.orb-face` in `app.css`). A desktop browser does not show this fault, so check it on an iPhone or in
+the iOS Simulator.
+
+The rooms were chosen for the phone on 17 December 2026. Two other layouts were built and turned down, and
+should not be proposed again. One kept the lotus pinned behind a sheet that was pulled up over it. The other
+was a digest of one line for each part, and a tap opened the part in a sheet.
 
 ## How things move
 
@@ -51,7 +105,8 @@ Where movement is spent: a note opening out of its row and
 settling; the "Ask an agent" button turning into "calling", then into a link to the thread; a new issue
 sliding into the list and a mended one leaving; a figure counting to its new value (`tween` in `tiles.js`);
 the outlook's dashed line drawing itself forward from today; the days of the record appearing one after
-another the first time they are seen; the page opening at once with the last reading and then coming alive.
+another the first time they are seen; the mark behind a tab moving with the finger from one room to the next;
+the page opening at once with the last reading and then coming alive.
 
 ## The note
 

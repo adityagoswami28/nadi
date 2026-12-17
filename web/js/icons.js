@@ -37,11 +37,14 @@ const ICONS = {
   // someone stopped or started a demo from this page: a switch that was flipped
   action: `<g ${A}><path d="M8 7.3h8c2.7 0 4.7 2 4.7 4.7s-2 4.7-4.7 4.7H8c-2.7 0-4.7-2-4.7-4.7s2-4.7 4.700-4.700z"/></g><circle cx="15.800" cy="12" r="2.100" fill="currentColor"/>`,
   nadi: `<g ${A}><path d="M2.8 15.4c2.4 0 2.5-4.8 4.7-4.8s2.4 4.8 4.6 4.8 2.3-4.8 4.5-4.8 2.3 4.8 4.6 4.8"/></g><circle cx="7.5" cy="6.4" r="1.2" fill="currentColor"/><circle cx="12" cy="5.2" r="1.2" fill="currentColor"/><circle cx="16.5" cy="6.4" r="1.2" fill="currentColor"/>`,
+  // the journal as a tab on the phone: the open book of its section, at icon size
+  book: `<g ${A}><path d="M12 7.300c-1.900-1.300-4.400-1.600-7.300-1.100v11.200c2.900-.5 5.400-.2 7.300 1.100 1.900-1.300 4.400-1.600 7.300-1.100V6.200c-2.900-.5-5.400-.2-7.300 1.100z"/><path d="M12 7.300v11.200"/></g>`,
 
   // --- small helpers
   down: `<g ${A}><path d="M12 4.6v14M6.6 13.4l5.4 5.4 5.4-5.4"/></g>`,
   up: `<g ${A}><path d="M12 19.4v-14M6.6 10.6L12 5.2l5.4 5.4"/></g>`,
   chevron: `<g ${A}><path d="M9.4 5.8l6 6.2-6 6.2"/></g>`,
+  calendar: `<g ${A}><path d="M6.4 5.6h11.2c1.200 0 2 .8 2 2v10.200c0 1.200-.8 2-2 2H6.4c-1.200 0-2-.8-2-2V7.600c0-1.200.8-2 2-2z"/><path d="M4.4 10c5-.3 10.200-.3 15.200 0"/><path d="M8.600 3.600v3.400M15.400 3.600v3.400"/><path d="M8.300 13.600h.01M12 13.600h.01M15.700 13.600h.01M8.300 16.800h.01M12 16.800h.01"/></g>`,
   clock: `<g ${A}><circle cx="12" cy="12" r="8.4"/><path d="M12 7.4v5l3.2 2"/></g>`,
   keyboard: `<g ${A}><rect x="2.8" y="6.6" width="18.4" height="10.8" rx="2.4"/><path d="M6.6 10.4h.1M10.2 10.4h.1M13.8 10.4h.1M17.4 10.4h.1M8.2 14h7.6"/></g>`,
   fan: `<g ${A}><circle cx="12" cy="12" r="1.5"/><path d="M12 10.5c-.8-3 .2-6 2.6-6.6 1.6 2-.2 4.8-2.6 6.6z"/><path d="M13.5 12c3-.8 6 .2 6.6 2.6-2 1.6-4.8-.2-6.6-2.6z"/><path d="M12 13.5c.8 3-.2 6-2.6 6.6-1.6-2 .2-4.8 2.6-6.6z"/><path d="M10.5 12c-3 .8-6-.2-6.6-2.6 2-1.6 4.8.2 6.6 2.6z"/></g>`,

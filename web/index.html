@@ -25,6 +25,7 @@
 <link rel="stylesheet" href="css/offline.css">
 <link rel="stylesheet" href="css/demos.css">
 <link rel="stylesheet" href="css/shares.css">
+<link rel="stylesheet" href="css/rooms.css">
 <script src="js/theme-boot.js"></script>
 <script type="module" src="js/main.js"></script>
 </head>
@@ -42,6 +43,8 @@
       </svg>
       <span class="wordmark-name">Nadi</span>
     </a>
+    <!-- on a phone, in a room other than the pulse: the verdict takes the place of the name, and leads back -->
+    <button class="top-verdict" id="top-verdict" type="button" hidden><span class="status-icon"></span><span class="top-verdict-word"></span></button>
     <div class="topbar-right">
       <div class="live" id="live" role="status" aria-live="polite">
         <span class="live-dot" aria-hidden="true"><i></i></span>
@@ -84,6 +87,8 @@
         <a class="ring-key" href="#/storage" data-ring="storage"><span class="ring-key-icon" data-icon="storage"></span><span class="ring-key-name">Storage</span><b class="ring-key-val" data-slot="val">··</b></a>
         <a class="ring-key" href="#/battery" data-ring="battery"><span class="ring-key-icon" data-icon="battery"></span><span class="ring-key-name">Battery</span><b class="ring-key-val" data-slot="val">··</b></a>
       </div>
+      <!-- on a tablet "The machine" stands here, under the lotus (main.js places it) -->
+      <div class="hero-extra" id="lotus-extra"></div>
     </div>
 
     <div class="verdict-block">
@@ -103,7 +108,7 @@
   <div class="content">
     <section class="vitals" id="vitals" aria-labelledby="vitals-title">
       <header class="vitals-head">
-        <h2 class="kicker" id="vitals-title">The six vitals</h2>
+        <h2 class="kicker" id="vitals-title">The vitals</h2>
         <p class="vitals-hint">Tap one for its story</p>
       </header>
       <div class="tiles">
@@ -143,10 +148,20 @@
           <span class="tile-sub" data-slot="sub">&nbsp;</span>
           <span class="tile-viz" data-slot="viz"></span>
         </a>
+        <a class="tile tile-record" href="#/uptime" id="record-tile" hidden>
+          <span class="tile-top"><span class="tile-icon" data-icon="calendar"></span><span class="tile-name">Uptime</span></span>
+          <span class="tile-value"><span id="record-num">··</span><span class="tile-unit" id="record-unit"></span></span>
+          <span class="tile-sub" id="record-say">&nbsp;</span>
+          <span class="tile-viz rec-mini" id="record-mini" aria-hidden="true"></span>
+        </a>
       </div>
     </section>
 
     <div class="sections" id="sections">
+      <!-- Where there is width for two columns (a tablet, and a desktop from 1180 px) these are two
+           stacks, each of its own, so a short card leaves no hole beside a tall one. On one column
+           the CSS puts the sections back in the order of the page: what runs, the night shift, the
+           folders, the demos, the journal, the programs. -->
       <div class="sections-col">
         <section class="sec" id="sec-services" aria-labelledby="sec-services-title">
           <header class="sec-head">
@@ -154,17 +169,7 @@
             <div><p class="kicker">Services</p><h2 class="sec-title" id="sec-services-title">What is running</h2></div>
             <p class="sec-count" id="services-count"></p>
           </header>
-          <ul class="card rows" id="services-list"></ul>
-        </section>
-
-        <section class="sec" id="sec-doors" aria-labelledby="sec-doors-title">
-          <header class="sec-head">
-            <span class="sec-art" data-art="arch"></span>
-            <div><p class="kicker">Doors</p><h2 class="sec-title" id="sec-doors-title">Ways in</h2></div>
-            <p class="sec-count" id="doors-count"></p>
-          </header>
-          <ul class="doors" id="doors-list"></ul>
-          <p class="doors-note"><span data-icon="keyboard" class="doors-note-icon"></span><span>And if every door ever fails: a keyboard and a screen plugged into the machine itself always work.</span></p>
+          <ul class="card lamps" id="services-list"></ul>
         </section>
 
         <section class="sec" id="sec-shares" aria-labelledby="sec-shares-title" hidden>
@@ -186,6 +191,15 @@
       </div>
 
       <div class="sections-col">
+        <section class="sec" id="sec-night" aria-labelledby="sec-night-title">
+          <header class="sec-head">
+            <span class="sec-art" data-art="moon"></span>
+            <div><p class="kicker">Jobs and updates</p><h2 class="sec-title" id="sec-night-title">Night shift</h2></div>
+          </header>
+          <div class="card night" id="jobs-list"></div>
+          <div class="updates card" id="updates"></div>
+        </section>
+
         <section class="sec" id="sec-demos" aria-labelledby="sec-demos-title" hidden>
           <header class="sec-head">
             <span class="sec-art" data-art="boat"></span>
@@ -193,15 +207,6 @@
             <p class="sec-count" id="demos-count"></p>
           </header>
           <ul class="card demos" id="demos-list"></ul>
-        </section>
-
-        <section class="sec" id="sec-night" aria-labelledby="sec-night-title">
-          <header class="sec-head">
-            <span class="sec-art" data-art="moon"></span>
-            <div><p class="kicker">Jobs and updates</p><h2 class="sec-title" id="sec-night-title">Night shift</h2></div>
-          </header>
-          <ul class="card rows" id="jobs-list"></ul>
-          <div class="updates card" id="updates"></div>
         </section>
 
         <section class="sec" id="sec-busy" aria-labelledby="sec-busy-title">
@@ -215,24 +220,27 @@
           </header>
           <div class="card busy" id="busy"></div>
         </section>
-
-        <section class="sec" id="sec-record" aria-labelledby="sec-record-title" hidden>
-          <header class="sec-head">
-            <span class="sec-art" data-art="calendar"></span>
-            <div><p class="kicker">Uptime</p><h2 class="sec-title" id="sec-record-title">The record</h2></div>
-            <p class="sec-count" id="record-count"></p>
-          </header>
-          <div class="card record" id="record"></div>
-        </section>
-
-        <section class="sec" id="sec-machine" aria-labelledby="sec-machine-title">
-          <header class="sec-head">
-            <span class="sec-art" data-art="laptop"></span>
-            <div><p class="kicker">Small print</p><h2 class="sec-title" id="sec-machine-title">The machine</h2></div>
-          </header>
-          <dl class="machine" id="machine"></dl>
-        </section>
       </div>
+
+      <section class="sec sec-fold" id="sec-machine" aria-labelledby="sec-machine-title">
+        <header class="sec-head">
+          <span class="sec-art" data-art="laptop"></span>
+          <div><p class="kicker">Small print</p><h2 class="sec-title" id="sec-machine-title">The machine</h2></div>
+          <p class="sec-count fold-brief" id="machine-brief"></p>
+          <button type="button" class="fold-btn" id="machine-fold" aria-expanded="false" aria-controls="machine"><span class="sr-only">Show or hide the details of the machine</span><span class="fold-sign" data-icon="chevron"></span></button>
+        </header>
+        <dl class="machine" id="machine"></dl>
+      </section>
+
+      <section class="sec" id="sec-doors" aria-labelledby="sec-doors-title">
+        <header class="sec-head">
+          <span class="sec-art" data-art="arch"></span>
+          <div><p class="kicker">Doors</p><h2 class="sec-title" id="sec-doors-title">Ways in</h2></div>
+          <p class="sec-count" id="doors-count"></p>
+        </header>
+        <ul class="doors" id="doors-list"></ul>
+        <p class="doors-note"><span data-icon="keyboard" class="doors-note-icon"></span><span>And if every door ever fails: a keyboard and a screen plugged into the machine itself always work.</span></p>
+      </section>
     </div>
 
     <footer class="foot">
@@ -248,7 +256,38 @@
       <p class="foot-small"><span id="foot-promise">It only looks, it never changes anything.</span> <span id="foot-version"></span></p>
     </footer>
   </div>
+
+  <!-- On a phone the sections above are carried into these four rooms, side by side (js/rooms.js).
+       Without the script, or on a wide screen, they stay empty and hidden. -->
+  <div class="rooms" id="rooms" hidden>
+    <section class="room" id="room-pulse" data-room="pulse" aria-label="Pulse"></section>
+    <section class="room" id="room-running" data-room="running" aria-label="Running"></section>
+    <section class="room" id="room-journal" data-room="journal" aria-label="Journal"></section>
+    <section class="room" id="room-doors" data-room="doors" aria-label="Doors"></section>
+  </div>
 </main>
+
+<nav class="tabbar" id="tabbar" aria-label="Rooms" hidden>
+  <div class="tabbar-in">
+    <span class="tab-mark" aria-hidden="true"></span>
+    <button type="button" class="tab" data-room="pulse" aria-current="true">
+      <span class="tab-icon"><span data-icon="nadi"></span><span class="tab-badge" hidden></span></span>
+      <span class="tab-name">Pulse</span><span class="sr-only tab-says"></span>
+    </button>
+    <button type="button" class="tab" data-room="running">
+      <span class="tab-icon"><span data-icon="service"></span><span class="tab-badge" hidden></span></span>
+      <span class="tab-name">Running</span><span class="sr-only tab-says"></span>
+    </button>
+    <button type="button" class="tab" data-room="journal">
+      <span class="tab-icon"><span data-icon="book"></span><span class="tab-badge" hidden></span></span>
+      <span class="tab-name">Journal</span><span class="sr-only tab-says"></span>
+    </button>
+    <button type="button" class="tab" data-room="doors">
+      <span class="tab-icon"><span data-icon="door"></span><span class="tab-badge" hidden></span></span>
+      <span class="tab-name">Doors</span><span class="sr-only tab-says"></span>
+    </button>
+  </div>
+</nav>
 
 <dialog class="sheet" id="detail" aria-labelledby="sheet-title">
   <div class="sheet-in">

@@ -7,15 +7,16 @@ import { hydrateIcons, icon, levelIcon, LEVEL_WORD } from "./icons.js";
 import { state, conn, on, start } from "./store.js";
 import { initLotus, renderLotus, holdBreath, deepBreath } from "./lotus.js";
 import { initTiles, renderTiles, renderSparks } from "./tiles.js";
-import { initSections, renderSections } from "./sections.js";
+import { initSections, renderSections, fitJournal } from "./sections.js";
 import { initDetail, renderDetail } from "./detail.js";
 import { initTheme } from "./theme.js";
-import { initNotes, renderNotes, bindNote, issueModel, followNote } from "./note.js";
+import { initNotes, renderNotes, bindNote, issueModel, followNote, closeNote } from "./note.js";
 import { initActions } from "./actions.js";
 import { initOutlook, renderOutlook } from "./outlook.js";
 import { initDemos, renderDemos } from "./demos.js";
 import { initShares, renderShares } from "./shares.js";
 import { initOffline, lineWord, lineWords, noPulseWords, paintBanner, lift } from "./offline.js";
+import { initRooms, openRooms, renderRooms } from "./rooms.js";
 
 const root = document.documentElement;
 const LEVELS = ["ok", "watch", "warn", "crit"];
@@ -157,7 +158,10 @@ function renderIssues(issues, keys, move) {
 
 /** What may be pushed about when the verdict's words or its issues change: the rows, and the page under them. */
 function standing() {
-  const els = [$("#verdict-summary"), ...Array.from(issueRows.values(), (r) => r.li), $("#hero-extra"), $(".content")];
+  // under the hero stands the rest of the page; on a phone, where the page is rooms, only the vitals
+  const vitals = $("#vitals");
+  const under = vitals && !vitals.closest(".content") ? vitals : $(".content");
+  const els = [$("#verdict-summary"), ...Array.from(issueRows.values(), (r) => r.li), $("#hero-extra"), under];
   return els.filter(Boolean).map((el) => [el, el.getBoundingClientRect().top]);
 }
 
@@ -250,37 +254,75 @@ function beat() {
 // ---------------------------------------------------------------- layout helpers
 
 const wideScreen = matchMedia("(min-width: 1024px)");
+const midScreen = matchMedia("(min-width: 768px) and (max-width: 1023px)");      // a tablet
 
 /**
- * On wide screens the lotus column stays put while the right side scrolls. "Ways in" joins that
- * column only when the window is tall enough to show all of it; otherwise it stays with the other
- * sections, so the lotus and the verdict are never pushed out of view by it.
+ * "The machine" lives under the lotus from a tablet up, and before "Ways in" on a phone (in the
+ * Doors room). Under the lotus it shows as much as there is room for: on a desktop what the window
+ * leaves, so the lotus and the verdict are never pushed out of view; on a tablet what the issues
+ * leave beside the lotus. That is all of it, or its first lines (the name, the model, what it
+ * runs), or only its heading. The heading opens the rest. A fold or an unfold made by hand is kept.
  */
-function placeDoors() {
-  const doors = $("#sec-doors"), extra = $("#hero-extra"), hero = $(".hero");
-  const inHero = doors.parentElement === extra;
-  let want = false;
-  if (wideScreen.matches && conn.hasData) {
-    const room = window.innerHeight - $(".topbar").offsetHeight;
-    // once inside it stays while it fits; from outside it must fit with its heading and some air
-    want = inHero ? hero.offsetHeight <= room : hero.offsetHeight + doors.offsetHeight + 40 <= room;
-  }
-  if (want && !inHero) extra.append(doors);
-  else if (!want && inHero) $("#sec-services").after(doors);
+let machineByHand = null;          // true = opened by hand, false = folded by hand, null = Nadi decides
+const MACHINE_LEAST = 3;           // fewer lines than this say too little: the heading alone is better
+
+/** all = every line, 0 = the heading alone, a number between = that many lines. */
+function setMachine(lines) {
+  const sec = $("#sec-machine"), rows = $$("#machine .machine-row");
+  const all = lines === true || lines >= rows.length;
+  const some = all || lines > 0;
+  sec.classList.toggle("is-open", some);
+  sec.classList.toggle("is-part", some && !all);
+  rows.forEach((row, i) => { row.hidden = !all && i >= lines; });
+  $("#machine-fold").setAttribute("aria-expanded", String(all));
 }
 
-/** Two columns of sections should end near each other: "The machine" goes under the shorter one. */
-function balanceColumns() {
-  const cols = $$(".sections-col"), machine = $("#sec-machine");
-  if (cols.length < 2 || !machine) return;
-  if (getComputedStyle(cols[0]).display === "contents") {          // one column: the CSS order rules decide
-    if (machine.parentElement !== cols[1]) cols[1].append(machine);
+/**
+ * On a tablet the lotus and the verdict stand side by side, each at the middle of the other. The
+ * machine opened by hand makes the lotus's cell taller, and the middle would move down with it:
+ * the verdict is held where it stood (`--hold` on the block, used by app.css).
+ */
+function holdVerdict(opened) {
+  const block = $(".verdict-block");
+  let lift = 0;
+  if (opened) {
+    const stage = $(".lotus-stage"), open = stage.offsetHeight, own = block.offsetHeight;
+    setMachine(0);
+    const folded = stage.offsetHeight;
+    setMachine(true);
+    lift = Math.round((Math.max(open, own) - Math.max(folded, own)) / 2);
+  }
+  const value = lift > 0 ? `-${lift}px` : "";
+  if (block.style.getPropertyValue("--hold") !== value) {
+    if (value) block.style.setProperty("--hold", value); else block.style.removeProperty("--hold");
+  }
+}
+
+function placeMachine() {
+  const sec = $("#sec-machine"), hero = $(".hero");
+  const wide = wideScreen.matches;
+  // under the lotus: on a desktop below the issues, on a tablet in the lotus's own cell, beside them
+  const slots = [$("#hero-extra"), $("#lotus-extra")];
+  const home = wide ? slots[0] : midScreen.matches ? slots[1] : null;
+  if (home) { if (sec.parentElement !== home) home.append(sec); }
+  else if (slots.includes(sec.parentElement)) $("#sec-doors").before(sec);
+  if (machineByHand !== null) {
+    setMachine(machineByHand ? true : 0);
+    holdVerdict(home === slots[1] && machineByHand);
     return;
   }
-  const own = machine.offsetHeight + 48;
-  const [a, b] = cols.map((c) => c.offsetHeight - (machine.parentElement === c ? own : 0));
-  const target = a + 60 < b ? cols[0] : cols[1];
-  if (machine.parentElement !== target) target.append(machine);
+  holdVerdict(false);
+  if (!home || !conn.hasData) { setMachine(0); return; }
+  // try it whole: measured and decided in one go, so nothing is painted in between
+  setMachine(true);
+  // how much too tall it is whole: on a desktop for the window, on a tablet for the room the
+  // verdict and its issues leave beside the lotus
+  const over = wide ? hero.offsetHeight - (window.innerHeight - $(".topbar").offsetHeight)
+    : $(".lotus-stage").offsetHeight - $(".verdict-block").offsetHeight;
+  if (over <= 0) return;
+  const rows = $$("#machine .machine-row");
+  const keep = rows.length - Math.ceil(over / (rows[0]?.offsetHeight || 30));
+  setMachine(keep >= MACHINE_LEAST ? keep : 0);
 }
 
 /** Keep the sticky column usable when it is taller than the window: it sticks at its bottom. */
@@ -294,8 +336,8 @@ function stickHero() {
 }
 
 function arrange() {
-  placeDoors();
-  balanceColumns();
+  placeMachine();
+  fitJournal();
   stickHero();
 }
 
@@ -321,16 +363,26 @@ function init() {
   initDemos();
   initShares();
   initOffline();
+  // on a phone the sections are carried into four rooms, and carried back when the window grows
+  initRooms({ rearranged: arrange, closeNote });
   wideScreen.addEventListener("change", arrange);
+  midScreen.addEventListener("change", arrange);
   let resizeRaf = 0;
   window.addEventListener("resize", () => { cancelAnimationFrame(resizeRaf); resizeRaf = requestAnimationFrame(arrange); }, { passive: true });
   if (typeof ResizeObserver === "function") {
-    new ResizeObserver(stickHero).observe($(".hero"));
-    // a column that grows or shrinks (the journal opening, a service appearing) may tip the balance
-    let balanceRaf = 0;
-    const ro = new ResizeObserver(() => { cancelAnimationFrame(balanceRaf); balanceRaf = requestAnimationFrame(balanceColumns); });
-    for (const col of $$(".sections-col")) ro.observe(col);
+    // the column grew or shrank (an issue came or went): the machine takes the room that is left
+    let heroRaf = 0;
+    new ResizeObserver(() => { cancelAnimationFrame(heroRaf); heroRaf = requestAnimationFrame(arrange); }).observe($(".hero"));
+    // one of the two columns of sections grew or shrank: the journal ends its column level with the other
+    let colsRaf = 0;
+    const cols = new ResizeObserver(() => { cancelAnimationFrame(colsRaf); colsRaf = requestAnimationFrame(fitJournal); });
+    for (const col of $$(".sections-col")) cols.observe(col);
   }
+  $("#machine-fold").addEventListener("click", () => {
+    // from the heading alone, or from its first lines, a tap shows all of it; from all of it, it folds
+    machineByHand = $("#machine-fold").getAttribute("aria-expanded") !== "true";
+    arrange();
+  });
 
   on("snapshot", (st, { first, kept }) => {
     renderGreeting(st);
@@ -349,10 +401,12 @@ function init() {
       // reading lifts the vitals the same way waking does, so both openings are one gesture.
       if (!kept) lift();
     }
+    renderRooms(st);
   });
   on("tick", (st) => {
     if (!conn.hasData) return;
     renderFast(st);
+    renderRooms(st);
     renderNotes(st);
     renderSparks();
     renderDetail(st, false);
@@ -365,7 +419,7 @@ function init() {
   // words like "2 h ago" and the greeting age even when no data changes
   setInterval(() => {
     if (document.hidden) return;
-    if (conn.hasData) { renderSections(state); renderGreeting(state); renderVerdict(state); }
+    if (conn.hasData) { renderSections(state); renderGreeting(state); renderVerdict(state); renderRooms(state); }
     renderBanner();
   }, 20000);
   setInterval(() => { if (!document.hidden && conn.status !== "live") renderBanner(); }, 1000);
@@ -375,6 +429,7 @@ function init() {
 
   renderConn();
   start();
+  openRooms();
 }
 
 init();

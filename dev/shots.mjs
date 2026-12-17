@@ -24,7 +24,7 @@
 //   --base <url>         where Nadi is served (required)
 //   --out <dir>          where the PNGs and index.html go (required; created if missing)
 //   --scenarios a,b      mock scenarios; each is set with GET /dev/scenario?name=<a>
-//   --views a,b          home,cpu,memory,storage,battery,temperature,network (default: all)
+//   --views a,b          home,cpu,memory,storage,battery,temperature,network,uptime (default: all)
 //   --devices a,b        phone,tablet,desktop (default: all)
 //   --themes a,b         light,dark (default: both)
 //   --pw <dir>           folder that holds node_modules/playwright-core (or set NADI_PW)
@@ -35,6 +35,8 @@
 //   --no-fail            exit 0 even when problems were found
 //
 // Files: <scenario>-<view>-<device>-<theme>.png, and for home also …-full.png (whole page).
+// On a phone the page is four rooms side by side, so home there has no …-full.png: the first
+// file is the first room as the screen shows it, and …-<room>.png is each room from top to bottom.
 // Exit code: 0 clean, 1 problems found (console errors, page errors, failed requests, CSP
 // violations, a page that never became ready), 2 could not run at all.
 
@@ -45,7 +47,7 @@ import path from 'node:path';
 import process from 'node:process';
 
 const PLAYWRIGHT_VERSION = '1.66.0';
-const ALL_VIEWS = ['home', 'cpu', 'memory', 'storage', 'battery', 'temperature', 'network'];
+const ALL_VIEWS = ['home', 'cpu', 'memory', 'storage', 'battery', 'temperature', 'network', 'uptime'];
 const READY_TIMEOUT_MS = 15000;
 const MAX_ISSUES_PER_PAGE = 25;
 
@@ -174,7 +176,7 @@ function shotName(job, full = false) {
 
 async function shootPage(browser, pw, opts, job) {
   const device = DEVICES[job.device];
-  const result = { ...job, file: shotName(job), fullFile: null, issues: [], warnings: [], ready: false, ms: 0 };
+  const result = { ...job, file: shotName(job), fullFile: null, roomFiles: [], issues: [], warnings: [], ready: false, ms: 0 };
   const started = Date.now();
   const seen = new Map();
   let listening = true;
@@ -246,7 +248,30 @@ async function shootPage(browser, pw, opts, job) {
     try {
       const shot = { scale: opts.scale, caret: 'initial', animations: 'allow' };
       await page.screenshot({ ...shot, path: path.join(opts.out, result.file) });
-      if (job.view === 'home') {
+      const rooms = job.view !== 'home' ? [] : await page.evaluate(() =>
+        document.documentElement.classList.contains('has-rooms') ? [...document.querySelectorAll('.tab[data-room]')].map((t) => t.dataset.room) : []);
+      if (rooms.length) {
+        // A phone shows the page as rooms, and the page itself does not scroll: go to each room by
+        // its tab and make the window as tall as the room, so one picture holds all of it. The
+        // page is listened to again while it moves between rooms.
+        const { width, height } = page.viewportSize();
+        for (const room of rooms) {
+          listening = true;
+          await page.locator(`.tab[data-room="${room}"]`).click();
+          await page.waitForTimeout(600);
+          const tall = await page.evaluate((name) => {
+            const el = document.querySelector(`.room[data-room="${name}"]`);
+            return window.innerHeight + el.scrollHeight - el.clientHeight;
+          }, room);
+          await page.setViewportSize({ width, height: Math.ceil(tall) });
+          await page.waitForTimeout(400);
+          listening = false;
+          const file = shotName(job).replace(/\.png$/, `-${room}.png`);
+          await page.screenshot({ ...shot, path: path.join(opts.out, file) });
+          result.roomFiles.push({ room, file });
+          await page.setViewportSize({ width, height });
+        }
+      } else if (job.view === 'home') {
         result.fullFile = shotName(job, true);
         await page.screenshot({ ...shot, path: path.join(opts.out, result.fullFile), fullPage: true });
       }
@@ -288,7 +313,8 @@ function contactSheet(opts, results, runIssues, meta) {
     const problems = r.issues.length
       ? `<ul>${r.issues.map((i) => `<li><b>${esc(i.kind)}</b> ${esc(i.text)}${i.count > 1 ? ` ×${i.count}` : ''}</li>`).join('')}</ul>`
       : '';
-    const full = r.fullFile ? ` · <a href="${esc(r.fullFile)}">full page</a>` : '';
+    const full = (r.fullFile ? ` · <a href="${esc(r.fullFile)}">full page</a>` : '') +
+      r.roomFiles.map((f) => ` · <a href="${esc(f.file)}">${esc(f.room)}</a>`).join('');
     return `<figure class="${r.issues.length ? 'bad' : ''}" style="width:${width}px">` +
       `<a href="${esc(r.file)}"><img loading="lazy" src="${esc(r.file)}" width="${width}" alt="${esc(r.file)}"></a>` +
       `<figcaption>${esc(r.device)} · ${esc(r.theme)}${full}${problems}</figcaption></figure>`;

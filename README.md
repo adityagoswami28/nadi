@@ -4,7 +4,7 @@ A health page for a home Linux server. It reads. If you switch them on, it can a
 
 https://github.com/user-attachments/assets/5d45339b-5b28-4de9-a22d-75049672bb41
 
-A 38-second look at the page, without sound. Every reading in it is made up: it is the real page, fed with invented data. The same film as a file: [`docs/media/nadi-demo.mp4`](docs/media/nadi-demo.mp4). It was filmed with version 1.0, so the note, the outlook and the record are not in it.
+A 38-second look at the page, without sound. Every reading in it is made up: it is the real page, fed with invented data. The same film as a file: [`docs/media/nadi-demo.mp4`](docs/media/nadi-demo.mp4). It was filmed with version 1.0, so the note, the outlook, the record and today's layout are not in it.
 
 ## What you see
 
@@ -23,7 +23,7 @@ One page that answers "is my server all right?" at a glance, on a phone.
 - **A journal.** What happened and when: a start, a service that went down and came back, a switch to battery power.
 - **Programs.** The busiest ones by CPU or memory. Names only, never command lines.
 
-Light and dark themes follow the device, and there is a switch. The layout is made for a phone first and widens for a tablet or a desktop.
+Light and dark themes follow the device, and there is a switch. On a phone the page is four short screens side by side: Pulse, Running, Journal and Doors. Swipe between them, or tap a tab at the bottom. A tablet or a desktop shows everything as one page.
 
 Opened at its https address, the page keeps a copy of itself and of the last reading on the device. It then opens without the network, shows that last reading at once, and says plainly when the server cannot be reached.
 

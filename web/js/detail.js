@@ -1,5 +1,5 @@
 // Nadi: the detail view of each vital. A bottom sheet on phones, a side panel on wide screens.
-// Deep links: #/cpu, #/memory, #/storage, #/battery, #/temperature, #/network. Back closes it.
+// Deep links: #/cpu, #/memory, #/storage, #/battery, #/temperature, #/network, #/uptime. Back closes it.
 
 import { $, $$, h, clear, setText, setStyle, changed, reducedMotion } from "./dom.js";
 import {
@@ -11,7 +11,7 @@ import { state, live, fetchHistory, mainDisk } from "./store.js";
 import {
   VITALS, VITAL_NAME, readVitals, marks, swapLevel, diskLevel, healthLevel, batteryLevel, tempLevel, effortWord, batteryWords,
 } from "./vitals.js";
-import { diskOutlook, batteryOutlook } from "./outlook.js";
+import { diskOutlook, batteryOutlook, mountRecord } from "./outlook.js";
 import { procList } from "./sections.js";
 import { heatColor, coverLotus } from "./lotus.js";
 
@@ -897,7 +897,17 @@ function buildNetwork(root) {
   };
 }
 
-const BUILDERS = { cpu: buildCpu, memory: buildMemory, storage: buildStorage, battery: buildBattery, temperature: buildTemperature, network: buildNetwork };
+/** The record of when the server was awake. outlook.js keeps it up to date; here it is only shown. */
+function buildUptime(root) {
+  const unmount = mountRecord(root);
+  return { update() {}, destroy: unmount };
+}
+
+const BUILDERS = { cpu: buildCpu, memory: buildMemory, storage: buildStorage, battery: buildBattery, temperature: buildTemperature, network: buildNetwork, uptime: buildUptime };
+// the views a tile can open: the six vitals, and the record behind the Uptime tile
+const VIEWS = [...VITALS, "uptime"];
+const VIEW_NAME = { ...VITAL_NAME, uptime: "Uptime" };
+const VIEW_ICON = { uptime: "calendar" };
 
 // ---------------------------------------------------------------- the sheet
 
@@ -905,7 +915,7 @@ const isWide = () => matchMedia("(min-width: 1024px)").matches;
 
 function vitalFromHash() {
   const m = /^#\/([a-z]+)/.exec(location.hash || "");
-  return m && VITALS.includes(m[1]) ? m[1] : null;
+  return m && VIEWS.includes(m[1]) ? m[1] : null;
 }
 
 function open(name) {
@@ -914,8 +924,8 @@ function open(name) {
   current?.destroy();
   clear(body);
   body.scrollTop = 0;
-  setText(titleEl, VITAL_NAME[name]);
-  iconEl.replaceChildren(icon(name));
+  setText(titleEl, VIEW_NAME[name]);
+  iconEl.replaceChildren(icon(VIEW_ICON[name] || name));
   dialog.dataset.vital = name;
   const built = BUILDERS[name](body);
   current = { name, ...built };

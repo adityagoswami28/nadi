@@ -1,12 +1,20 @@
 /* Nadi: the outlook and the record. Where the disk and the battery are heading, and the 30 day strip
    of when the server was awake. Uses the tokens of app.css and motion.css; no colour of its own. */
 
-/* ------------------------------------------------------------------ the record (home page) */
+/* ------------------------------------------------------------------ the record */
 
-/* after the journal: first what happened, then how it adds up */
-#sec-record { order: 4; }
+/* On the home page it is the Uptime tile: the figure, the sentence, and the thirty days in small.
+   The record itself (below) is what the tile opens, in the detail view. */
+.rec-mini { display: grid; grid-template-columns: repeat(30, minmax(0, 1fr)); align-items: end; column-gap: 2px; height: 40px; padding-top: 10px; }
+.rec-mini-day {
+  position: relative; grid-row: 1; display: block; overflow: hidden; height: 26px; border-radius: 2.5px;
+  background: color-mix(in srgb, var(--s1) 30%, transparent);
+}
+.rec-mini .rec-off { box-shadow: none; }
 
-.record { padding: 16px 16px 6px; }
+.rec-count { margin-top: 1px; font-size: 14px; line-height: 1.4; color: var(--ink-2); }
+/* in the detail view the marks stand on the sheet, not on a card */
+.sheet .rec-off, .sheet .rec-blind { box-shadow: 0 -1.5px 0 var(--sheet); }
 
 /* the figure, then the words that make it a sentence: the same pair as a tile */
 .rec-fig { display: flex; align-items: baseline; gap: 3px; font-variant-numeric: tabular-nums; }

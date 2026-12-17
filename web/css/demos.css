@@ -7,13 +7,9 @@
 
 /* ------------------------------------------------------------------ the section */
 /* on a phone it follows "What is running": the same kind of thing, but the owner's own */
-#sec-demos { order: 1; transition: opacity var(--t-quick) var(--ease-in); }
+#sec-demos { transition: opacity var(--t-quick) var(--ease-in); }
 #sec-demos.is-going { opacity: 0; }
 #sec-demos-title:focus { outline: none; }
-@media (min-width: 1024px) {
-  /* it stands first in its column; while it is not there, the next section keeps the first place's margin */
-  #sec-demos[hidden] + .sec { margin-top: 44px; }
-}
 
 /* ------------------------------------------------------------------ a row */
 .demos { position: relative; }

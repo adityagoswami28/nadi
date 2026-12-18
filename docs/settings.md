@@ -419,11 +419,15 @@ An "Open" link for each page Tailscale Serve publishes on this server. Off witho
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
-| `serve` | `true` or `false` | `true` | Read Serve's table (`tailscale serve status --json`) every 5 minutes, and link each page to the service, probe or container that listens behind it. |
+| `serve` | `true` or `false` | `true` | Read Serve's table (`tailscale serve status --json`) every 5 minutes, check that a web page answers at each port, and link it to the service, probe or container that listens behind it. |
 
 Nadi links a page only when it can tell what answers there: a program of its own account inside a service it
-lists, a probe on that port, or a container that publishes the port. Anything else gets no link: write `open = "…"`
-in its entry instead. That key works with or without this table. Nadi never links its own Serve address. A page
+lists, a probe on that port, or a container that publishes the port. It also asks the port for its page, on
+the server itself and with no login. A port that answers with JSON, an error or nothing gets no link. A login page
+counts as a page. If a service's own port has no page, Nadi takes the page at another port of the same container,
+when there is exactly one and [`[containers]`](#containers) is on. Anything else gets no link: write `open = "…"` in its
+entry instead. That key works with or without this table, always wins, and is never checked. An app that answers
+only with cookies switched on, or only after 5 seconds, also needs it. Nadi never links its own Serve address. A page
 that Serve opens to the whole internet (Funnel) is linked too, and its note says so. Every link, found or written by
 hand, is visible to everyone who can read the page: an address must never carry a token.
 
@@ -470,6 +474,47 @@ containers, doors, shares and jobs, and the busiest programs. About 10 MB for 7 
 ```toml
 [rewind]
 keep_days = 7
+```
+
+## `[restart_window]`
+
+The server card says when a restart would interrupt no scheduled job. Off without this table. It is advice: it never
+changes what the restart button does.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `minutes` | whole number, 5 to 720 | `30` | The shortest window worth showing. |
+| `names` | `true` or `false` | `false` | Show the real names of Hermes jobs and T3 Code tasks. Everyone who can open the page sees them. Without it they are "A Hermes job" and "A T3 Code task". |
+| `hermes` | a folder | `"~/.hermes"` | Where Hermes keeps its files. |
+| `t3` | a folder | `"~/.t3/userdata"` | Where T3 Code keeps its files. |
+| `ignore` | list, at most 64 | `[]` | Jobs that do not matter: a unit's name (`backup.timer`, `backup.service` or `backup`), or the id of a Hermes job or a T3 Code task. They are left out of the plan and of what runs now. |
+
+Every 2 minutes Nadi reads the timers of systemd (the system's and your user's), cron, Hermes, T3 Code and the
+restart that Ubuntu's automatic updates do by themselves. It looks 48 hours ahead. A folder that is not there is fine.
+
+- **How long a job needs.** From 5 minutes before its start until it should be done. The guess is the longest of its
+  last runs, half as much again and a minute more, and at least 2 minutes. A job Nadi never saw run gets 10 minutes.
+- **Jobs that run all the time.** A job that runs every 30 minutes or more often, for 6 hours a day or more, does not
+  count. It is named while it runs.
+- **Timers with a long random delay.** systemd picks the delay of a start only after the run before it. When that delay
+  is half of the time between two runs or longer, Nadi plans the next start and not the ones after it. An open window
+  always ends before the next start of every timer. A window that is still to come may move.
+- **What Nadi cannot read.** When a place with jobs cannot be read in full, the card says which one and never calls
+  the time safe. That is also so when there is more than Nadi looks at, such as more than 200 jobs in one place.
+- **Programs that stay.** A cron job counts for as long as cron waits for it. A program that a cron job left running, or
+  that an `@reboot` line started, counts for its first 6 hours and then no more. A service that a timer started and
+  that runs for more than 6 hours may be a long job or a program that stays, so the card says that Nadi cannot tell. If
+  it is no job, add its name to `ignore`. A job with `Type=oneshot` in its service file does not have this doubt.
+- **Personal crontabs.** Only root can read them. Nadi sees from the dates of the folders whether anyone ever saved
+  one on Debian and Ubuntu. If nobody did, all is known. If someone did, the card says that Nadi does not know their
+  times. Look with `sudo ls /var/spool/cron/crontabs`. If nothing there matters, add `"personal-crontabs"` to `ignore`.
+
+Nadi opens the files of Hermes and T3 Code for reading only. It never asks for a prompt or a message.
+
+```toml
+[restart_window]
+minutes = 30
+ignore = ["my-small-job.timer"]
 ```
 
 ## `[deploy]`

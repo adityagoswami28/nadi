@@ -49,6 +49,7 @@ html[data-theme="light"] {
   --line: #e2d9c6;
   --line-2: #cfc3aa;
   --wash: rgba(43, 37, 32, .055);
+  --glow: .13;   /* how strong the light behind the lotus is */
   --s1: #0a8aa3;
   --s2: #7d5fd3;
   --accent-ink: #08748a;
@@ -78,6 +79,7 @@ html[data-theme="dark"] {
   --line: #272b4d;
   --line-2: #383d69;
   --wash: rgba(233, 230, 242, .06);
+  --glow: .17;
   --s1: #2fb0c6;
   --s2: #8474ec;
   --accent-ink: #6fd3e3;
@@ -240,11 +242,29 @@ html[data-conn="lost"] .conn-banner-text { border-color: color-mix(in srgb, var(
 
 /* ------------------------------------------------------------------ hero */
 .hero { position: relative; isolation: isolate; text-align: center; padding: 2px 0 8px; }
+/* The glow behind the lotus. It is gone before it meets anything that would cut it. Its box starts
+   where the hero does, under the top bar (--glow-top: the padding and the greeting above the lotus),
+   and ends at the room beside it, on a phone at the sides of the screen. The light reaches nothing
+   at every side of that box. Two halves of one light meet at the lotus's heart (--glow-y), so it may
+   be short above, where the bar is near, and long below. The stops ease out: a straight ramp would
+   show a faint line where it ends. */
+.lotus-stage::before {
+  --glow-top: 26px; --glow-y: 150px;
+  --glow-stops: var(--mood), color-mix(in srgb, var(--mood) 88%, transparent) 25%,
+    color-mix(in srgb, var(--mood) 56%, transparent) 50%, color-mix(in srgb, var(--mood) 19%, transparent) 75%,
+    color-mix(in srgb, var(--mood) 4%, transparent) 90%, transparent;
+  content: ""; position: absolute; z-index: -1; left: 50%; top: calc(-1 * var(--glow-top)); width: min(560px, 100vw); height: 450px;
+  transform: translateX(-50%); pointer-events: none; opacity: var(--glow);
+  background:
+    radial-gradient(50% 100% at 50% 100%, var(--glow-stops)) top / 100% var(--glow-y) no-repeat,
+    radial-gradient(50% 100% at 50% 0, var(--glow-stops)) bottom / 100% calc(100% - var(--glow-y)) no-repeat;
+  transition: opacity .8s;
+}
+/* the stars of the night sky */
 .hero-sky {
-  /* never wider than the screen, so a phone cannot be panned sideways; the glow keeps its own size */
+  /* never wider than the screen, so a phone cannot be panned sideways */
   position: absolute; z-index: -1; left: 50%; top: -70px; width: min(760px, 100vw); height: 560px; transform: translateX(-50%);
   pointer-events: none;
-  background: radial-gradient(380px 280px at 50% 50%, color-mix(in srgb, var(--mood) 13%, transparent), transparent 100%);
   transition: opacity .8s;
 }
 html[data-theme="dark"] .hero-sky {
@@ -260,8 +280,7 @@ html[data-theme="dark"] .hero-sky {
     radial-gradient(1px 1px at 84% 57%, rgba(233, 230, 242, .5) 50%, transparent 52%),
     radial-gradient(1.2px 1.2px at 91% 14%, rgba(233, 230, 242, .6) 50%, transparent 52%),
     radial-gradient(1px 1px at 17% 88%, rgba(233, 230, 242, .35) 50%, transparent 52%),
-    radial-gradient(1px 1px at 56% 93%, rgba(233, 230, 242, .35) 50%, transparent 52%),
-    radial-gradient(380px 280px at 50% 50%, color-mix(in srgb, var(--mood) 17%, transparent), transparent 100%);
+    radial-gradient(1px 1px at 56% 93%, rgba(233, 230, 242, .35) 50%, transparent 52%);
 }
 
 .greeting {
@@ -815,6 +834,11 @@ html[data-theme="dark"] .chart-tip { background: #252a52; }
 .tip-row + .tip-row { margin-top: 3px; }
 .tip-val { font-weight: 700; font-size: 13.5px; color: var(--ink); font-variant-numeric: tabular-nums; }
 .tip-name { color: var(--ink-2); }
+.tip-also { margin-left: -3px; }
+/* no room beside the point: the second value stands under the first, and the card is as narrow as without it */
+.chart-tip.is-narrow .tip-row { display: grid; grid-template-columns: auto auto 1fr; gap: 1px 7px; }
+.chart-tip.is-narrow .tip-also { grid-area: 2 / 2 / auto / -1; margin: 0; }
+.chart-tip.is-narrow .tip-dot { display: none; }
 .tip-none { color: var(--ink-2); white-space: normal; }
 .chart-caption { margin-top: 2px; min-height: 18px; font-size: 12.5px; color: var(--ink-2); }
 
@@ -943,6 +967,7 @@ html[data-theme="dark"] .chart-tip { background: #252a52; }
   .hero { display: grid; grid-template-columns: minmax(300px, 360px) 1fr; column-gap: 48px; align-items: center; text-align: left; padding-top: 16px; }
   .greeting { grid-column: 1 / -1; margin-bottom: 8px; font-size: 18px; }
   .hero-sky { left: 180px; }
+  .lotus-stage::before { --glow-top: 47px; --glow-y: 210px; height: 500px; }
   .lotus-wrap { width: min(42vw, 340px); }
   .orb-text { font-size: 15px; }
   .ring-legend { margin-top: 2px; }
@@ -970,10 +995,12 @@ html[data-theme="dark"] .chart-tip { background: #252a52; }
 
 /* ------------------------------------------------------------------ desktop */
 @media (min-width: 1024px) {
-  .layout { display: grid; grid-template-columns: minmax(340px, 392px) minmax(0, 1fr); column-gap: 56px; max-width: 1320px; align-items: start; }
+  .layout { display: grid; grid-template-columns: minmax(340px, 392px) minmax(0, 1fr); --gap: 56px; column-gap: var(--gap); max-width: 1320px; align-items: start; }
   .topbar-in { padding-left: calc(var(--pad) + var(--safe-l)); padding-right: calc(24px + var(--safe-r)); }
   .hero { display: block; position: sticky; top: var(--top-h, 56px); text-align: center; padding: 8px 0 12px; }
   .hero-sky { left: 50%; }
+  /* as wide as the column and the gap on each side of it: it ends where the tabs and the room begin */
+  .lotus-stage::before { --glow-top: 35px; --glow-y: 186px; width: calc(100% + 2 * var(--gap)); height: 480px; }
   .greeting { margin-bottom: 4px; }
   /* the lotus shrinks on a short window, so the whole column (flower and verdict) stays in view while the right side scrolls */
   .lotus-wrap { width: clamp(190px, calc(100vh - 376px), 300px); }
@@ -1000,7 +1027,7 @@ html[data-theme="dark"] .chart-tip { background: #252a52; }
   .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @media (min-width: 1280px) {
-  .layout { column-gap: 72px; }
+  .layout { --gap: 72px; }
 }
 
 /* ------------------------------------------------------------------ calm for those who ask */

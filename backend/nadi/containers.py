@@ -43,6 +43,7 @@ LOOP_COUNT = 3
 SEEN_OLD_S = 60.0             # on Nadi's first file, a container made this long before counts as seen twice
 IMAGE_MAX = 80
 PORTS_MAX = 16
+PORTS_KEEP_S = 600.0          # Docker names no ports while a container restarts: for its Open link, the old ones stay this long
 RESTART_S = 60                # how long Nadi waits for the root unit
 FRESH_WAIT_S = 5.0            # after a restart, how long Nadi waits for the helper's new file
 FRESH_STEP_S = 0.25
@@ -227,6 +228,8 @@ class Containers:
         self._counts = {}                     # id -> [(file ts, restart count)], the last 10 minutes
         self._judged = {}                     # name -> ok, as last judged from a fresh file
         self._doubts = set()                  # ids seen running, then not, once: looked at again next file
+        self._ports_seen = {}                 # id -> (file ts, ports), when it last published any
+        self._open_ports = {}                 # id -> the ports its Open link may come from (_note_ports)
         self._pressing = None                 # the name being restarted
 
     # ---- reading the file
@@ -266,6 +269,7 @@ class Containers:
             seen = self._before
         if new:
             self._note_counts(found, doc["ts"])
+            self._note_ports(found, doc["ts"])
             self._before = ids
             self._seen = frozenset(seen)
             self._first = False
@@ -308,6 +312,44 @@ class Containers:
             if cid not in alive:
                 del self._counts[cid]
 
+    def _note_ports(self, found, ts):
+        """Which ports belong to which container, for the Open links. A container that names none now
+        (it restarts) keeps its last ones for a while, except a port another one publishes by now."""
+        taken = {port for c in found for port in c["ports"]}
+        seen, out = {}, {}
+        for c in found:
+            if c["ports"]:
+                seen[c["id"]] = (ts, c["ports"])
+                out[c["id"]] = c["ports"]
+            elif c["id"] in self._ports_seen:
+                last, ports = self._ports_seen[c["id"]]
+                if 0 <= ts - last <= PORTS_KEEP_S:
+                    seen[c["id"]] = (last, ports)
+                    out[c["id"]] = [port for port in ports if port not in taken]
+        with self._lock:
+            self._ports_seen, self._open_ports = seen, out
+
+    def siblings(self, port):
+        """The other ports of the container that publishes `port`. [] when none does, when more than
+        one does, or when the helper's file is too old to say."""
+        with self._lock:
+            if self._file_ts is None or self.clock() - self._file_ts > PORTS_KEEP_S:
+                return []
+            groups = [ports for ports in self._open_ports.values() if port in ports]
+        return [other for other in groups[0] if other != port] if len(groups) == 1 else []
+
+    def _link(self, cid):
+        """The link of the first of its ports that has one (links.py gives none to a port without a page)."""
+        for port in self._open_ports.get(cid, ()) if self.open_for is not None else ():
+            try:
+                link = self.open_for(port)
+            except Exception as exc:  # noqa: BLE001 - a link is a nicety, never the list
+                log_once("containers:open", "a container's link failed (%s)" % type(exc).__name__)
+                continue
+            if link:
+                return link
+        return None
+
     def restarts_lately(self, cid):
         """How often Docker started it again within the last 10 minutes of files Nadi read."""
         seen = self._counts.get(cid) or []
@@ -331,21 +373,11 @@ class Containers:
         return self.restarts_lately(c["id"]) < LOOP_COUNT
 
     def _item(self, c, ok):
-        link = None
-        if self.open_for is not None:
-            for port in c["ports"]:
-                try:
-                    link = self.open_for(port)
-                except Exception as exc:  # noqa: BLE001 - a link is a nicety, never the list
-                    log_once("containers:open", "a container's link failed (%s)" % type(exc).__name__)
-                    link = None
-                if link:
-                    break
         return {"name": c["name"], "what": self.what.get(c["name"], ""), "image": c["image"],
                 "state": c["state"], "health": c["health"], "since": since_of(c), "restarts": c["restarts"],
                 "policy": c["policy"], "ports": list(c["ports"]),
                 "mem": memory(self.root, c["id"]) if c["state"] in ("running", "paused") else None,
-                "ok": ok, "open": link, "can": [], "_id": c["id"]}
+                "ok": ok, "open": None, "can": [], "_id": c["id"]}
 
     def _refresh_memory(self):
         with self._lock:
@@ -366,6 +398,7 @@ class Containers:
 
     def _public(self, row):
         out = {k: v for k, v in row.items() if not k.startswith("_")}
+        out["open"] = self._link(row["_id"])      # asked now: the links may be newer than the helper's file
         out["can"] = self._can(row)
         return out
 

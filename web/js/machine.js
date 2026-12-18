@@ -13,10 +13,11 @@ import { $, h, setText, reducedMotion } from "./dom.js";
 import { isNum, num, clock, when, duration } from "./format.js";
 import { icon, levelIcon, LEVEL_WORD } from "./icons.js";
 import { me, postAction, askWho, onActions } from "./actions.js";
-import { state, conn, on, hurry, past, liveState } from "./store.js";
+import { state, conn, on, hurry, past, liveState, sinceHeard } from "./store.js";
 import { speakForLine } from "./offline.js";
 import { seeLogs } from "./runnow.js";
 import { backToNow } from "./rewind.js";
+import { quietWords, checkedWords } from "./quiet.js";
 
 const text = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
 const nowS = () => Date.now() / 1000;
@@ -28,6 +29,7 @@ const BACK_SAID_MS = 15000;         // and under the top bar this long
 const FAIL_SHOWN_MS = 120000;       // a try that failed is told this long
 const HOLD_MS = 40000;              // the server's answer outweighs an older reading this long
 const TICK_MS = 15000;              // the card's words that age by the minute, and how long things are shown
+const HEARD_MS = 10000;             // while the line has only just gone quiet, the last reading still counts as now
 const KEEP_KEY = "nadi-restart";    // the restart under way, kept for a reload of this tab
 
 // ---------------------------------------------------------------- words
@@ -181,7 +183,7 @@ function refusalIn(st) {
 }
 
 function onConn() {
-  if (!restart) return;
+  if (!restart) { if (advises(lastSt)) render(); return; }     // "Good time … now" is only said while the server answers
   const live = conn.status === "live" && !conn.kept;
   if (restart.phase === "going" && conn.status !== "live") setRestart({ ...restart, phase: "away" });
   else if (restart.phase === "away" && live) {
@@ -258,6 +260,7 @@ function build() {
     who: h("p", { class: "mc-who", hidden: true }),
     say: h("p", { class: "sr-only", id: "machine-card-say", "aria-live": "polite" }),
     away: null,                       // the "away for 40 s" words, set every second without a rebuild
+    cost: null,                       // what a restart would interrupt, in the question
     upFor: null,                      // the "· 4 min" of an install under way, the same way
   };
   card.replaceChildren(els.state, els.upgrade, els.restart, els.who, els.say);
@@ -380,6 +383,54 @@ function drawUpgrade(st, may) {
   if (els.upFor && since) setText(els.upFor, nowS() - since >= 60 ? ` · for ${duration(nowS() - since)}` : "");
 }
 
+// ---------------------------------------------------------------- the next quiet time
+
+let checkedOpen = false;          // "What was checked" is open: it stays open when the part is rebuilt
+
+const advises = (st) => !!st?.machine?.restart_window && !past.on;
+
+/** The server's clock: the last reading's own, and the time since it came. A device's clock may be wrong. */
+const serverNow = (st) => (isNum(st.ts) && conn.lastEventAt ? st.ts + sinceHeard().s : nowS());
+
+/** Is the last reading still about now? Not a kept one, not an old one, and not once the wait has lasted. */
+const heard = () => !conn.kept && (conn.status === "live" || !conn.settled) && sinceHeard().s * 1000 < HEARD_MS;
+
+/** What the window says now, and what was checked; null where the server sends none or the page shows the past. */
+function quietOf(st) {
+  if (!advises(st) || st.at != null) return null;
+  const win = st.machine.restart_window;
+  const now = serverNow(st);
+  const words = quietWords(win, now, heard(), isNum(st.ts) && sinceHeard().sure);
+  return words && { ...words, notes: words.notes.filter(Boolean), checked: checkedWords(win, now) };
+}
+
+function quietLines(q) {
+  // a full stop, and no line break inside "10:50 AM"
+  const dot = (words) => (words.endsWith(".") ? words : words + ".").replace(/(\d)\s([AP]M)\b/g, "$1\u00a0$2");
+  return [
+    h("p", { class: "mc-line is-strong", dataset: q.mark === "ok" ? { level: "ok" } : {} },
+      h("span", { class: "mc-mark" + (q.mark === "ok" ? "" : " is-quiet"), "aria-hidden": "true" }, q.mark === "ok" ? levelIcon("ok") : icon(q.mark)),
+      h("span", { text: dot(q.head) })),
+    ...q.notes.map((words) => h("p", { class: "mc-meta", text: dot(words) })),
+  ];
+}
+
+/** "What was checked", closed until it is asked for (the disclosure of the shared folders). */
+function checkedFold(c) {
+  const body = h("div", { class: "share-steps" },
+    h("ul", { class: "mc-checked" }, c.rows.map((r) => h("li", null, r.label ? [h("b", { text: r.label }), " "] : null, h("span", { text: r.say })))),
+    c.absent.length ? h("p", { text: `Not on this server: ${c.absent.join(", ")}.` }) : null,
+    h("p", { text: c.frequent }));
+  const fold = h("details", { class: "share-help", open: checkedOpen },
+    h("summary", { dataset: { hold: "checked" } }, h("span", { text: "What was checked" }), icon("chevron")), body);
+  fold.addEventListener("toggle", () => {
+    if (fold.open === checkedOpen) return;         // rebuilt with the list already open
+    checkedOpen = fold.open;
+    body.classList.toggle("is-arriving", checkedOpen);
+  });
+  return fold;
+}
+
 const QUESTION = "Everything on it stops for a minute or two, then it starts again by itself. " +
   "This page loses touch meanwhile and comes back by itself.";
 const LATE_SAY = "Look at the server itself: is it on? Its screen may be asking for a disk's passphrase, or " +
@@ -402,11 +453,12 @@ function drawRestart(st, may) {
   const lastTs = isNum(part.last_ts) ? part.last_ts : null;
   // "Last restarted from here 5 min ago" ages by the minute; nothing else here does
   const aging = lastTs && !why && !back && !underWay() && !asking ? Math.floor(Date.now() / 60000) : 0;
+  const quiet = (offer && !back) || asking ? quietOf(st) : null;      // just back: there is nothing to advise
   const phase = rewound ? "rewound" : ph === "sending" ? "sending" : underWay() ? (late ? "late" : "away") : asking ? "asking"
     : back ? "back" : failed ? "failed" : "idle";
-  const sig = JSON.stringify([rewound, ph, late, late && live, failed?.say, back?.backAt, !!asking, offer, why, lastTs, aging]);
+  const sig = JSON.stringify([rewound, ph, late, late && live, failed?.say, back?.backAt, !!asking, offer, why, lastTs, aging, offer && quiet]);
   const changedNow = put(els.restart, sig, () => {
-    els.away = null;
+    els.away = els.cost = null;
     if (rewound) return [];
     const out = [h("p", { class: "kicker", text: "Restart the server" })];
     if (ph === "sending") out.push(busy("Asking the server to restart…"));
@@ -419,20 +471,25 @@ function drawRestart(st, may) {
       out.push(h("p", { class: "mc-meta", text: "It takes a minute or two. This page comes back by itself." }));
     } else if (asking) {
       out.push(h("p", { class: "svc-ask-title", tabindex: "-1", dataset: { focus: "" }, text: "Restart the server?" }));
+      els.cost = h("p", { class: "svc-ask-text mc-cost", id: "restart-cost" });
+      const go = button("Restart now", null, "restart-now", () => {
+        if (!asking || performance.now() - asking.at < ARM_MS) return;
+        pressRestart();
+      }, true);
+      go.setAttribute("aria-describedby", "restart-cost");      // heard with the button that does it
+      out.push(els.cost);
       out.push(h("p", { class: "svc-ask-text", text: QUESTION }));
       out.push(h("div", { class: "svc-btns is-even mc-btns" },
         button("Keep it running", null, "restart-keep", () => { asking = null; render(); focusIn(els.restart, "restart"); }),
-        button("Restart now", null, "restart-now", () => {
-          if (!asking || performance.now() - asking.at < ARM_MS) return;
-          pressRestart();
-        }, true)));
+        go));
     } else {
+      if (offer && quiet) out.push(...quietLines(quiet));
       if (back) {
         out.push(line(levelMark("good"), `Back after ${awayFor((back.backAt - back.at) / 1000)}.`, "mc-line is-strong"));
         out.push(h("p", { class: "mc-meta", text: `Restarted from here at ${clock(back.at / 1000)}.` }));
       } else if (lastTs && !why) {
         out.push(h("p", { class: "mc-meta", text: `Last restarted from here ${when(lastTs)}.` }));
-      } else if (!why && offer) {
+      } else if (!why && offer && !quiet) {
         out.push(h("p", { class: "mc-meta", text: "It takes a minute or two, and this page comes back by itself." }));
       }
       if (why) out.push(line(icon("info", "mc-info"), why, "mc-line mc-why"));
@@ -440,11 +497,14 @@ function drawRestart(st, may) {
         asking = { at: performance.now() };
         render();
       })));
+      if (offer && quiet?.checked) out.push(checkedFold(quiet.checked));
       if (failed) out.push(failLine(failed.phase === "refused"
         ? "The server did not restart." + (failed.say ? " " + failed.say : "") : failed.say));
     }
     return out.length > 1 ? out : [];          // a heading with nothing under it is left out
   }, phase);
+  // set in place: the words may change while a finger is on "Restart now"
+  if (els.cost) { setText(els.cost, asking && quiet?.ask); els.cost.hidden = !(asking && quiet?.ask); }
   if (els.away && underWay() && !late) setText(els.away, ` · away for ${awayFor((Date.now() - r.at) / 1000)}`);
   return changedNow;
 }
@@ -505,6 +565,7 @@ export function initMachine() {
   onActions(render);
   // the words that age by the minute, and how long "Back after …" and a failure stay
   setInterval(tick, TICK_MS);
+  document.addEventListener("visibilitychange", tick);      // a window may have opened or ended meanwhile
   quick(underWay());
 }
 
@@ -513,7 +574,7 @@ function tick() {
   if (restart?.phase === "back" && Date.now() - restart.backAt > BACK_SHOWN_MS) { setRestart(null); return; }
   if ((restart?.phase === "failed" || restart?.phase === "refused") && Date.now() - restart.at > FAIL_SHOWN_MS) { setRestart(null); return; }
   if (up?.phase === "failed" && Date.now() - up.at > FAIL_SHOWN_MS) { up = null; render(); return; }
-  if (underWay() || up || upgradeOf(lastSt).running === true || restart) render();
+  if (underWay() || up || upgradeOf(lastSt).running === true || restart || advises(lastSt)) render();
 }
 
 /** Every second, only while a restart is under way: "away for 40 s" and the 5 minutes. */

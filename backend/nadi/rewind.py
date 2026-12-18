@@ -685,7 +685,8 @@ def build(live, at, data, fmt, vitals, events):
     if has("machine"):
         snap["machine"] = {"upgrade": {"offered": False, "why_not": "rewound", "say": None, "running": False,
                                        "since": None, "last": None},
-                           "restart": {"offered": False, "why_not": "rewound", "say": None, "last_ts": None}}
+                           "restart": {"offered": False, "why_not": "rewound", "say": None, "last_ts": None},
+                           "restart_window": None}         # about the hours ahead: it says nothing of the past
     if has("discover") and isinstance(live["discover"], dict):
         snap["discover"] = dict(live["discover"], ts=None, more=0)
     return snap

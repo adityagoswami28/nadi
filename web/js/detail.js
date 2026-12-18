@@ -3,7 +3,7 @@
 
 import { $, $$, h, clear, setText, setStyle, changed, reducedMotion } from "./dom.js";
 import {
-  isNum, num, pct, temp, bytes, bytesOf, bytesParts, rate, rateParts, duration, ago, when, dateShort, clockSpeed, clamp, BLANK,
+  isNum, num, pct, temp, bytes, bytesOf, bytesPart, bytesParts, rate, rateParts, duration, ago, when, dateShort, clockSpeed, clamp, BLANK,
 } from "./format.js";
 import { icon, levelIcon, LEVEL_WORD } from "./icons.js";
 import { createChart, createMeter, UNITS } from "./charts.js";
@@ -175,7 +175,7 @@ function startNote(ts, step = 0) {
 // ---------------------------------------------------------------- the chart card
 
 /**
- * views: [{ id, label, name, unit, series: [{ key, label, color, kind, area }], thresholds, showThresholds,
+ * views: [{ id, label, name, unit, series: [{ key, label, color, kind, area, also }], thresholds, showThresholds,
  *           ranges, outlook }]
  * One row of controls above the chart scopes everything in the card.
  * ranges: where this view opens while nobody has picked a range (default: the last day first).
@@ -227,7 +227,8 @@ function chartCard(views) {
 
   // what the chart draws besides the history: it changes with a snapshot, not with the history
   const extras = () => [typeof view.outlook === "function" ? view.outlook() : null, typeof view.thresholds === "function" ? view.thresholds() : null,
-    past.on ? past.at : null, rewindOn()];
+    past.on ? past.at : null, rewindOn(),
+    ...view.series.map((def) => (def.also ? def.also(100) : null))];
 
   function apply(hist, loading) {
     if (dead) return;
@@ -510,12 +511,27 @@ function buildMemory(root) {
 
 // ---------------------------------------------------------------- Storage
 
+/**
+ * How much the main disk holds when it is p percent full: "57 GB", or null when its size is not known.
+ * The percentage is the one `df` gives: used / (used + free), where free is what an ordinary user can
+ * still write. The space kept back for root is in neither, so p percent of `total` would say too much.
+ * Counted from the reading at hand, so the same percentage gives the very size the hero and "Disks" show.
+ * The history keeps only the percentage: a past size is worked out from the disk's size today.
+ */
+function mainDiskAt(p) {
+  const d = [mainDisk(), mainDisk(liveState())].find((x) => x && isNum(x.used) && isNum(x.free) && x.used + x.free > 0);
+  if (!d || !isNum(p)) return null;
+  const room = d.used + d.free;
+  const at = isNum(d.pct) ? d.pct : (d.used / room) * 100;
+  return bytesPart(clamp(d.used + ((p - at) / 100) * room, 0, room), isNum(d.total) ? d.total : room);
+}
+
 function buildStorage(root) {
   const hero = heroFigure();
   const card = chartCard([
     {
       id: "space", label: "Space", name: "How full the main disk is", unit: UNITS.pct,
-      series: [{ key: "disk_pct", label: "Main disk", color: "s1" }],
+      series: [{ key: "disk_pct", label: "Main disk", color: "s1", also: mainDiskAt }],
       thresholds: () => { const [watch, warn, crit] = marks().disk_used; return [{ v: watch, label: `watch ${pct(watch, 1)}` }, { v: warn, label: `warn ${pct(warn, 1)}` }, { v: crit, label: `critical ${pct(crit, 1)}` }]; },
       // a disk fills over weeks: open on the month, where the line and where it is heading can be seen
       ranges: SLOW_RANGES,

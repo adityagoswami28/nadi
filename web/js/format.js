@@ -50,16 +50,26 @@ export function bytes(b) {
   return p ? p.value + " " + p.unit : null;
 }
 
+const UNIT_SIZE = { B: 1, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12, PB: 1e15 };
+// one decimal only where it says something: "4.9 of 15.9 GB", "0.2 of 2 GB", but "57 of 500 GB"
+const decimalTells = (part, whole) => part < 10 || (part < 100 && whole < 100);
+
 /** "58.0 of 500 GB": both in the unit of the bigger one. */
 export function bytesOf(used, total) {
   if (!isNum(used) || !isNum(total)) return null;
   const t = bytesParts(total);
-  const div = { B: 1, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12, PB: 1e15 }[t.unit];
+  const div = UNIT_SIZE[t.unit];
   const u = used / div;
   if (used > 0 && u < 0.1) return bytes(used) + " of " + t.value + " " + t.unit;   // "9.4 MB of 4.3 GB"
-  // one decimal only where it says something: "4.9 of 15.9 GB", "0.2 of 2 GB", but "57 of 500 GB"
-  const fine = u < 10 || (u < 100 && total / div < 100);
-  return num(u, fine ? 1 : 0) + " of " + t.value + " " + t.unit;
+  return num(u, decimalTells(u, total / div) ? 1 : 0) + " of " + t.value + " " + t.unit;
+}
+
+/** The first half of bytesOf() on its own, in its own unit: "57 GB" of 500 GB, "240 GB" or "1.23 TB" of 2 TB. */
+export function bytesPart(used, total) {
+  const p = bytesParts(used);
+  if (!p) return null;
+  const div = UNIT_SIZE[p.unit];
+  return div >= 1e12 || !isNum(total) || decimalTells(used / div, total / div) ? bytes(used) : num(used / div) + " " + p.unit;
 }
 
 export function rateParts(bps) {
@@ -164,6 +174,37 @@ export function when(ts, now = Date.now() / 1000) {
   if (dd === -1) return "yesterday " + c;
   if (Math.abs(dd) < 7) return weekday(ts) + " " + c;
   return dateShort(ts) + ", " + c;
+}
+
+/** "2:10 to 4:00 PM", "11:30 PM to 1:00 AM": AM or PM once when both share it. */
+function clockSpan(a, b) {
+  const f = dtf({ hour: "numeric", minute: "2-digit" });
+  const half = (ts) => f.formatToParts(new Date(ts * 1000)).find((p) => p.type === "dayPeriod")?.value;
+  const from = clock(a), to = clock(b), shared = half(a);
+  // only where the half of the day stands last ("2:10 PM"): some languages write it first
+  const bare = shared && shared === half(b) && from.endsWith(shared) ? from.slice(0, -shared.length).trimEnd() : from;
+  return `${bare} to ${to}`;
+}
+
+/** The day of a moment that lies ahead, when it needs one: "" today, else "tonight ", "tomorrow ", "Sun ". */
+function dayAhead(ts, now) {
+  return dayDiff(ts, now) === 0 ? "" : when(ts, now).slice(0, -clock(ts).length);
+}
+
+/** A moment ahead, with its day when that is not today: "2:10 PM", "tonight 3:00 AM", "tomorrow 2:10 PM". */
+export function ahead(ts, now = Date.now() / 1000) {
+  return isNum(ts) ? dayAhead(ts, now) + clock(ts) : null;
+}
+
+/** The end of a stretch that starts at `from`: it names its day only when the clock alone would leave it open. */
+export function until(end, from, now = Date.now() / 1000) {
+  return (dayDiff(end, from) !== 0 && end - from >= 43200 ? dayAhead(end, now) : "") + clock(end);
+}
+
+/** A stretch ahead: "2:10 to 4:00 PM", "tomorrow 11:30 PM to 1:00 AM", "tomorrow 8:00 AM to Sun 3:00 AM". */
+export function span(start, end, now = Date.now() / 1000) {
+  const to = until(end, start, now);
+  return dayAhead(start, now) + (to === clock(end) && end - start < 43200 ? clockSpan(start, end) : `${clock(start)} to ${to}`);
 }
 
 /** Heading for a day in the journal. */

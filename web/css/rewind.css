@@ -11,6 +11,7 @@
 /* a wash over the paper: the page reads as a page of the past, nothing changes colour */
 html[data-rewound] body { background-image: linear-gradient(var(--wash), var(--wash)); }
 html[data-rewound] .hero-sky { opacity: .35; }
+html[data-rewound] .lotus-stage::before { opacity: calc(var(--glow) * .35); }
 /* a minute that kept only the vitals has no verdict: its word is not a level's */
 html[data-rewound="vitals"] .verdict-level { --lv: var(--ink-3); color: var(--ink-3); }
 /* the sparklines are the last five minutes of the present: they have nothing to say about a past minute */

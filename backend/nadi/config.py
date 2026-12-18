@@ -56,12 +56,12 @@ DEFAULT_WATCH = {
     # Where to ping to see if the internet answers. The gateway is found by itself.
     "ping": {"internet": "1.1.1.1"},
     # thresholds, alerts and actions are checked by the module that uses them (each one's
-    # check_settings); discover, open, containers and rewind here. All are filled in by
+    # check_settings); discover, open, containers, rewind and restart_window here. All are filled in by
     # default_watch and check_watch, so every watch dict has them: None means off.
 }
 
 _TABLES = ("server", "services", "doors", "shares", "jobs", "folders", "ping", "thresholds", "alerts",
-           "actions", "discover", "open", "containers", "rewind", "deploy")
+           "actions", "discover", "open", "containers", "rewind", "restart_window", "deploy")
 _SERVER_KEYS = ("name", "bind", "port", "hosts")
 _SERVICE_KEYS = ("key", "label", "what", "scope", "unit", "url", "expect", "buttons", "open")
 _BUTTONS = ("start", "stop", "restart")
@@ -74,6 +74,7 @@ _DISCOVER_KEYS = ("never",)
 _OPEN_KEYS = ("serve",)
 _CONTAINER_KEYS = ("restart", "what")
 _REWIND_KEYS = ("keep_days",)
+_WINDOW_KEYS = ("minutes", "names", "hermes", "t3", "ignore")
 
 # A service Nadi found by itself (`[discover]`) gets the key "auto." + its unit's name, tidied.
 # A key in the settings file may never start that way, so the two can never be the same.
@@ -81,6 +82,10 @@ FOUND_PREFIX = "auto."
 DISCOVER_NEVER_MAX = 64
 REWIND_DAYS = 7                 # [rewind] keep_days when the table does not say
 REWIND_DAYS_MAX = 30
+WINDOW_MINUTES = 30             # [restart_window] minutes when the table does not say
+WINDOW_MINUTES_RANGE = (5, 720)
+WINDOW_FOLDERS = {"hermes": "~/.hermes", "t3": "~/.t3/userdata"}
+WINDOW_IGNORE_MAX = 64
 # Docker's own rule for a container's name. A name is all a restart request carries.
 CONTAINER_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}")
 CONTAINER_WHAT_MAX = 200
@@ -241,7 +246,7 @@ def default_watch():
     watch["thresholds"] = rules.check_thresholds(None)
     watch["alerts"] = alerts.check_settings(None)
     watch["actions"] = actions.check_settings(None)
-    for name in ("discover", "open", "containers", "rewind"):
+    for name in ("discover", "open", "containers", "rewind", "restart_window"):
         watch[name] = None              # off without its table
     return watch
 
@@ -523,6 +528,35 @@ def check_rewind(raw):
     return {"keep_days": days}
 
 
+def check_restart_window(raw):
+    """`[restart_window]` -> None (off) or {"minutes", "names", "hermes", "t3", "ignore"}, all filled in."""
+    if "restart_window" not in raw:
+        return None
+    table = _table(raw, "restart_window")
+    _known_keys(table, _WINDOW_KEYS, "[restart_window]")
+    minutes = table.get("minutes", WINDOW_MINUTES)
+    low, high = WINDOW_MINUTES_RANGE
+    if not _is_int(minutes) or not low <= minutes <= high:
+        raise ConfigError("[restart_window] minutes must be a whole number between %d and %d, not %r"
+                          % (low, high, minutes))
+    out = {"minutes": minutes, "names": _bool(table, "names", "[restart_window]")}
+    for key, default in WINDOW_FOLDERS.items():
+        path = table.get(key, default)
+        if not isinstance(path, str) or not path.startswith(("/", "~/")) or not path.isprintable():
+            raise ConfigError('[restart_window] %s must be a full folder name on the server, like "%s"'
+                              % (key, default))
+        out[key] = path
+    ignore = table.get("ignore", [])
+    if not isinstance(ignore, list) or len(ignore) > WINDOW_IGNORE_MAX:
+        raise ConfigError('[restart_window] ignore must be a list of at most %d unit names or job ids, '
+                          'like ["backup.timer"]' % WINDOW_IGNORE_MAX)
+    for name in ignore:
+        if not isinstance(name, str) or not _UNIT_RE.match(name):
+            raise ConfigError("[restart_window] ignore has %r, which is not a unit name or a job id" % (name,))
+    out["ignore"] = list(dict.fromkeys(ignore))
+    return out
+
+
 def check_watch(raw):
     """The watch lists of a settings file (already parsed), checked. What the file leaves out
     takes its default. Raises ConfigError on the first thing that is wrong."""
@@ -626,4 +660,5 @@ def check_watch(raw):
     watch["open"] = check_open_table(raw)
     watch["containers"] = check_containers(raw)
     watch["rewind"] = check_rewind(raw)
+    watch["restart_window"] = check_restart_window(raw)
     return watch

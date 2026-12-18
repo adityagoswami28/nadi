@@ -327,6 +327,14 @@ disk_days      = 14             # watch when the main disk is on course to fill 
 #
 # [rewind]
 # keep_days = 7                                         # 1 to 30
+#
+# When a restart would interrupt no scheduled job, on the server card. It is advice: the button
+# works at any time. Nadi looks at systemd's timers, cron, Hermes and T3 Code.
+#
+# [restart_window]
+# minutes = 30                                          # the shortest window worth showing, 5 to 720
+# names   = false                                       # true shows the names of Hermes and T3 Code jobs
+# ignore  = ["my-small-job.timer"]                      # unit names or job ids that do not matter
 
 # ---------------------------------------------------------------- deploy
 #

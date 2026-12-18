@@ -5,7 +5,7 @@
 // An outlook (where a line is heading) is the same line continued in dashes past "now", on the same
 // time scale as the readings, so its slope can be trusted; the readings keep most of the width.
 
-import { h, s, clear, setStyle, reducedMotion } from "./dom.js";
+import { h, s, clear, setStyle, setText, reducedMotion } from "./dom.js";
 import { isNum, niceTicks, niceCeil, clamp, clock, weekday, dateShort, dateTime, num } from "./format.js";
 
 /** A timing token of motion.css in milliseconds, so a drawing made in script moves like the rest. */
@@ -186,8 +186,10 @@ function tipTime(ts, range) {
  *
  *   chart.set({
  *     t, range,
- *     series: [{ key, label, values, color: "s1" | "s2", kind: "line" | "peak", area }],
- *     unit: { tick(v), full(v), domain: [lo, hi] | null, floor: 0 | null, minTop, pad },
+ *     series: [{ key, label, values, color: "s1" | "s2", kind: "line" | "peak", area, also }],
+ *                                          // also(v): the same reading said a second way ("57 GB" beside
+ *                                          // "12.0%"), or null where it cannot be said; left out: one value
+ *     unit: { tick(v), full(v), about(v), domain: [lo, hi] | null, floor: 0 | null, minTop, pad },
  *     thresholds: [{ v, label }],          // dashed reference lines
  *     showThresholds: true,                // stretch the axis so they are in view
  *     name: "CPU busy",
@@ -205,12 +207,13 @@ function tipTime(ts, range) {
 export function createChart(host) {
   const svg = s("svg", { class: "chart-svg", role: "img" });
   const tip = h("div", { class: "chart-tip", hidden: true, role: "presentation" });
+  const spoken = h("p", { class: "sr-only", "aria-live": "polite" });   // the point the arrow keys reached, in words
   const empty = h("p", { class: "chart-empty", hidden: true });
   const note = h("p", { class: "chart-note", hidden: true });
   const plot = h("div", {
     class: "chart-plot", tabindex: "0", role: "group",
     "aria-label": "History chart. Use the left and right arrow keys to read values, or switch to the table.",
-  }, svg, note, tip, empty);
+  }, svg, note, tip, empty, spoken);
   const tableWrap = h("div", { class: "chart-table-wrap", hidden: true, tabindex: "0", role: "region", "aria-label": "History as a table" });
   host.append(plot, tableWrap);
 
@@ -238,6 +241,18 @@ export function createChart(host) {
     if (!(w > 0)) return label.length * 5.7;          // not laid out yet: a fair guess, measured next time
     refWidths.set(label, w);
     return w;
+  }
+
+  /** A reading in full: "12.0%", and with the series' second value "12.0% · 57 GB" (`sep` goes between). */
+  function inFull(se, v, sep = " · ") {
+    const second = se.also?.(v);
+    return model.unit.full(v) + (second ? sep + second : "");
+  }
+
+  /** The value of a tooltip row. The second value is a part of its own, so a narrow tooltip can put it underneath. */
+  function tipValue(first, second) {
+    return [h("b", { class: "tip-val", text: first }),
+      second ? h("b", { class: "tip-val tip-also" }, h("span", { class: "tip-dot", text: "· " }), second) : null];
   }
 
   /** Where a series is heading: its last reading, and the same line carried on at the rate given. */
@@ -425,7 +440,7 @@ export function createChart(host) {
 
     const lastVals = shown.filter((se) => se.kind !== "peak").map((se) => {
       const v = [...se.values].reverse().find(isNum);
-      return `${se.label} ${isNum(v) ? unit.full(v) : "no reading"}`;
+      return `${se.label} ${isNum(v) ? inFull(se, v, ", ") : "no reading"}`;
     });
     svg.setAttribute("aria-label", `${model.name || "History"}. Latest: ${lastVals.join(", ")}.${look && look.say ? " Outlook: " + look.say : ""}`);
 
@@ -463,6 +478,7 @@ export function createChart(host) {
   function hideTip() {
     hover = -1;
     tip.hidden = true;
+    setText(spoken, "");
     gCross.setAttribute("visibility", "hidden");
   }
 
@@ -491,15 +507,24 @@ export function createChart(host) {
 
     // tooltip: value first (strong), name second, a short stroke as the key
     clear(tip);
+    tip.classList.remove("is-narrow");
+    const said = [];                                    // the same, for a screen reader
     if (ahead) {
       // a day ahead is said as a day: an hour would promise more than a forecast knows
       const ts = model.t[geo.n - 1] + (hover - (geo.n - 1)) * model.step;
-      tip.append(h("p", { class: "tip-time", text: `${weekday(ts)}, ${dateShort(ts)}` }),
+      const v = look.at(hover), day = `${weekday(ts)}, ${dateShort(ts)}`;
+      const first = "about " + (model.unit.about || model.unit.full)(v), second = look.se.also?.(v);
+      tip.append(h("p", { class: "tip-time", text: day }),
         h("p", { class: "tip-row" },
           h("i", { class: "tip-key is-dashed c-" + look.se.color }),
-          h("b", { class: "tip-val", text: "about " + model.unit.full(look.at(hover)) }),
+          tipValue(first, second),
           h("span", { class: "tip-name", text: look.label })));
-    } else tip.append(h("p", { class: "tip-time", text: tipTime(model.t[hover], model.range) }));
+      said.push(day, `${look.label} ${first}${second ? ", " + second : ""}`);
+    } else {
+      const time = tipTime(model.t[hover], model.range);
+      tip.append(h("p", { class: "tip-time", text: time }));
+      said.push(time);
+    }
     let any = ahead;
     for (const se of model._shown) {
       const v = se.values[hover];
@@ -507,17 +532,32 @@ export function createChart(host) {
       any = true;
       tip.append(h("p", { class: "tip-row" },
         h("i", { class: "tip-key c-" + se.color + (se.kind === "peak" ? " is-peak" : "") }),
-        h("b", { class: "tip-val", text: model.unit.full(v) }),
+        tipValue(model.unit.full(v), se.also?.(v)),
         h("span", { class: "tip-name", text: se.label })));
+      said.push(`${se.label} ${inFull(se, v, ", ")}`);
     }
-    if (!any) tip.append(h("p", { class: "tip-none", text: "No reading here. The server was off, or Nadi was not running." }));
+    if (!any) {
+      const none = "No reading here. The server was off, or Nadi was not running.";
+      tip.append(h("p", { class: "tip-none", text: none }));
+      said.push(none);
+    }
     tip.hidden = false;
-    const tw = tip.offsetWidth, room = W;
+    const room = W;
+    let tw = tip.offsetWidth;
+    // no room for it on either side of the point: the second values go under the first ones
+    if (xx + 12 + tw > room - 2 && xx - 12 - tw < 2 && tip.querySelector(".tip-also")) {
+      tip.classList.add("is-narrow");
+      tw = tip.offsetWidth;
+    }
     let left = xx + 12;
     if (left + tw > room - 2) left = xx - 12 - tw;
     left = clamp(left, 2, Math.max(2, room - tw - 2));
     tip.style.transform = `translate(${Math.round(left)}px, ${m.t - 4}px)`;
+    return said.join(". ").replace(/\.*$/, ".");
   }
+
+  /** The arrow keys reached a point: show it, and say it. (A pointer moves too fast to be read out.) */
+  function stepTo(i) { setText(spoken, showAt(i)); }
 
   function indexFromEvent(e) {
     if (!geo) return -1;
@@ -563,10 +603,10 @@ export function createChart(host) {
   plot.addEventListener("keydown", (e) => {
     if (!geo) return;
     const stepBig = Math.max(1, Math.round(geo.n / 12));
-    if (e.key === "ArrowLeft") { showAt((hover < 0 ? geo.n : hover) - (e.shiftKey ? stepBig : 1)); e.preventDefault(); }   // from "now", never from the outlook
-    else if (e.key === "ArrowRight") { showAt((hover < 0 ? -1 : hover) + (e.shiftKey ? stepBig : 1)); e.preventDefault(); }
-    else if (e.key === "Home") { showAt(0); e.preventDefault(); }
-    else if (e.key === "End") { showAt(geo.n - 1); e.preventDefault(); }
+    if (e.key === "ArrowLeft") { stepTo((hover < 0 ? geo.n : hover) - (e.shiftKey ? stepBig : 1)); e.preventDefault(); }   // from "now", never from the outlook
+    else if (e.key === "ArrowRight") { stepTo((hover < 0 ? -1 : hover) + (e.shiftKey ? stepBig : 1)); e.preventDefault(); }
+    else if (e.key === "Home") { stepTo(0); e.preventDefault(); }
+    else if (e.key === "End") { stepTo(geo.n - 1); e.preventDefault(); }
     else if (e.key === "Enter" && hover >= 0 && pick()) e.preventDefault();
     else if (e.key === "Escape" && hover >= 0) { hideTip(); e.stopPropagation(); e.preventDefault(); }
   });
@@ -575,7 +615,7 @@ export function createChart(host) {
   function drawTable() {
     clear(tableWrap);
     if (!model) return;
-    const { t, series, unit, range } = model;
+    const { t, series, range } = model;
     const shown = series.filter((se) => se.values.some(isNum));
     if (!t.length || !shown.length) {
       tableWrap.append(h("p", { class: "chart-empty-inline", text: "No readings for this stretch yet." }));
@@ -591,7 +631,7 @@ export function createChart(host) {
         const vals = se.values.slice(start, end).filter(isNum);
         let val = null;
         if (vals.length) val = se.kind === "peak" ? Math.max(...vals) : vals.reduce((a, b) => a + b, 0) / vals.length;
-        row.append(h("td", { text: val === null ? "no reading" : unit.full(val), class: val === null ? "is-none" : "" }));
+        row.append(h("td", { text: val === null ? "no reading" : inFull(se, val), class: val === null ? "is-none" : "" }));
       }
       body.append(row);
     }
@@ -630,7 +670,7 @@ export function createChart(host) {
 
 /** Units for the charts: how to label the axis and how to say a value in full. */
 export const UNITS = {
-  pct: { domain: [0, 100], ticks: () => [0, 50, 100], tick: (v) => num(v) + "%", full: (v) => num(v, 1, true) + "%" },
+  pct: { domain: [0, 100], ticks: () => [0, 50, 100], tick: (v) => num(v) + "%", full: (v) => num(v, 1, true) + "%", about: (v) => num(v) + "%" },
   temp: {
     pad: 6, lo: (dmin) => Math.floor((dmin - 6) / 20) * 20, ceil: (top) => Math.ceil(top / 20) * 20,
     ticks: (lo, hi) => { const out = []; for (let v = lo; v <= hi; v += 20) out.push(v); return out; },

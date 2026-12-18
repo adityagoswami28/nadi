@@ -42,6 +42,8 @@ new tables; every other scenario has it on:
     machine     the server card. Install updates takes 30 seconds here. Restart the server takes the
                 made-up server away for 25 seconds: /api/* answers 503 and streams are cut, then a "Woke up"
                 entry. In trouble the restart is not offered (a drive without nofail)
+    quiet time  machine.restart_window (1.6): calm is open now, busy opens once a Hermes job has ended, trouble
+                opens later and T3 Code could not be read, hot has none in 48 hours, on-battery is open now
     rewind      7 days of moments: the journal's own events, a bad night two nights before the mock started
                 (hot CPU, Photo library down, Tailscale closed for 8 minutes), the restart before this boot
                 (a gap), a deploy 7 hours ago (a blind stretch), and in trouble what is wrong now, from when it
@@ -75,6 +77,8 @@ Dev-only endpoints (not part of the API contract):
                                     off (no [actions.machine]).
                                     &why_not=mount|encrypted|cannot-check|upgrading|too-soon|off|none sets
                                     machine.restart.why_not ("none" = offered); &why_not=as gives it back
+    GET /dev/window?state=now       machine.restart_window: now, later, none, unknown, off (no [restart_window]);
+                                    as gives back what the scenario says
     GET /dev/containers?mode=ok     Restart on a container: ok, slow, fail (502), off (no [containers] at all).
                                     &file=ok|stale|missing|unreadable|docker-down: what the root helper's file says
     GET /dev/discover?mode=on       on | off: [discover]
@@ -148,7 +152,7 @@ MIME = {
     ".txt": "text/plain; charset=utf-8",
 }
 
-VERSION = "1.5.0-mock"
+VERSION = "1.6.0-mock"
 STARTED = time.time()
 BOOT_TS = math.floor(STARTED - 329383)          # "awake 3 d 19 h"
 UPTIME_GAP_S = 40 * 60                           # it was off for 40 minutes before that boot
@@ -191,6 +195,7 @@ class Dev:
         self.jobs_mode = "ok"           # what Run now does
         self.job_runs = {}              # job key -> {"start", "end", "ok", "who"}: runs started here
         self.machine_mode = "ok"        # what Install updates and Restart the server do
+        self.window_state = "as"        # /dev/window?state=: an override of machine.restart_window
         self.restart_why = None         # /dev/machine?why_not=: an override of machine.restart.why_not
         self.upgrade = None             # {"start", "end", "packages"}: "Install updates" pressed here
         self.restart = None             # {"asked", "back"}: "Restart the server" pressed here
@@ -384,9 +389,9 @@ def _size(n: float) -> str:
 
 def _main_disk(now: float, scenario: str) -> dict:
     dp = disk_pct(now, scenario)
-    used = int(DISK_TOTAL * dp / 100)
-    free = int(DISK_TOTAL * 0.9643) - used     # the file system keeps a little back, so used + free < total
-    return {"mount": "/", "label": "Main disk", "total": DISK_TOTAL, "used": used, "free": max(free, 0), "pct": dp}
+    room = int(DISK_TOTAL * 0.9462)            # the file system keeps a little back, so used + free < total
+    used = int(room * dp / 100)                # the percentage is of that room, as `df` and the backend count it
+    return {"mount": "/", "label": "Main disk", "total": DISK_TOTAL, "used": used, "free": room - used, "pct": dp}
 
 
 def _issues(scenario: str, now: float, s: dict, since: float, battery: dict) -> list[dict]:
@@ -1315,7 +1320,8 @@ RESTART_SAY = {
 
 def _machine(now: float, scenario: str) -> dict:
     off = {"upgrade": {"offered": False, "why_not": "off", "say": None, "running": False, "since": None, "last": None},
-           "restart": {"offered": False, "why_not": "off", "say": None, "last_ts": None}}
+           "restart": {"offered": False, "why_not": "off", "say": None, "last_ts": None},
+           "restart_window": _restart_window(now, scenario)}
     if not _machine_on(scenario):
         return off
     trouble = scenario == "trouble"
@@ -1341,7 +1347,46 @@ def _machine(now: float, scenario: str) -> dict:
     return {"upgrade": {"offered": True, "why_not": None, "say": None, "running": running,
                         "since": round(up["start"], 1) if running else None, "last": last},
             "restart": {"offered": why is None, "why_not": why, "say": RESTART_SAY.get(why),
-                        "last_ts": round(DEV.restart["asked"], 1) if DEV.restart else None}}
+                        "last_ts": round(DEV.restart["asked"], 1) if DEV.restart else None},
+            "restart_window": _restart_window(now, scenario)}
+
+
+WINDOW_STATES = ("now", "later", "none", "unknown", "off")
+WINDOW_AS = {"calm": "now", "on-battery": "now", "busy": "later", "trouble": "later", "hot": "none"}
+WINDOW_SOURCES = (("system", "System timers", 21, 1), ("user", "User timers", 3, 1), ("cron", "Cron", 1, 0),
+                  ("hermes", "Hermes", 5, 1), ("t3", "T3 Code", 2, 0), ("updates", "Automatic updates", 0, 0))
+
+
+def _restart_window(now: float, scenario: str):
+    """`machine.restart_window`: the next quiet time for a restart."""
+    state = WINDOW_AS.get(scenario, "off") if DEV.window_state == "as" else DEV.window_state
+    if state == "off" or not _rich(scenario):
+        return None
+    ts = now - (now - STARTED) % 120                        # worked out every 2 minutes
+    trouble = scenario == "trouble"
+    sources = [{"key": key, "label": label, "state": "ok", "jobs": jobs, "frequent": frequent, "say": None}
+               for key, label, jobs, frequent in WINDOW_SOURCES]
+    if state == "unknown":
+        sources = [dict(s, state="unread", jobs=0, frequent=0, say="%s could not be read." % s["label"])
+                   for s in sources]
+    elif trouble:
+        sources[4].update(state="unread", jobs=0, frequent=0, say="T3 Code's tasks could not be read.")
+    out = {"ts": round(ts, 1), "state": state, "start": None, "end": None, "before": None, "next": None, "busy": [],
+           "complete": state != "unknown" and not trouble, "sources": sources}
+    if state in ("now", "later"):
+        slot = (now // 600 + 1) * 600                       # a start that stays put while the page is open
+        start = ts if state == "now" else slot + (1500 if trouble else 0)
+        job, label = min((job, label) for job, label in (
+            (_next_clock(start + 3600, 3), "Nightly backup"), (_next_clock(start + 3600, 9), "Backup check"),
+            (_next_clock(start + 3600, 18), "Photo index")))
+        out.update(start=round(start, 1), end=round(job - 300, 1),
+                   next={"label": label, "source": "user" if label == "Photo index" else "system",
+                         "ts": round(job, 1)})
+        if state == "later" and not trouble:
+            out["busy"] = [{"label": "A Hermes job", "source": "hermes", "until": round(slot, 1)}]
+        elif state == "later":
+            out["before"] = {"label": "A Hermes job", "source": "hermes", "ts": round(slot + 600, 1)}
+    return out
 
 
 def _pending_after_upgrade(now: float, updates: dict) -> dict:
@@ -1376,7 +1421,7 @@ LOG_POOL = {
                    (6, "peer laptop is now direct")],
     "unattended-upgrades": [(6, "Checking for new security updates"),
                             (6, "No packages found that can be upgraded unattended")],
-    "nadi": [(6, "history: 1 row written"), (6, "Nadi 1.5.0 is watching 8 services")],
+    "nadi": [(6, "history: 1 row written"), (6, "Nadi 1.6.0 is watching 8 services")],
     "auto.recipe-box": [(6, "GET / 200 in 3 ms"), (6, "Saved recipe 'Lentil soup'"),
                         (4, "Image too large, resized to 1600 px")],
     "auto.music-tagger": [(6, "Tagged 14 tracks of a new album"), (6, "Waiting for new albums")],
@@ -1713,7 +1758,8 @@ def moment(ts: float, now: float, scenario: str):
     snap["actions"] = {k: (v if k == "logs" else False) for k, v in live["actions"].items()}
     snap["machine"] = {"upgrade": {"offered": False, "why_not": "rewound", "say": None, "running": False,
                                    "since": None, "last": None},
-                       "restart": {"offered": False, "why_not": "rewound", "say": None, "last_ts": None}}
+                       "restart": {"offered": False, "why_not": "rewound", "say": None, "last_ts": None},
+                       "restart_window": None}
     snap["discover"] = dict(live["discover"], ts=None, more=0)
     if vitals_only:
         snap["verdict"] = {"level": None, "headline": None, "summary": None, "issues": []}
@@ -2191,7 +2237,7 @@ class Handler(BaseHTTPRequestHandler):
             DEV.demos_mode, DEV.demo_changes, DEV.service_changes = "ok", {}, {}
             DEV.logs_mode = DEV.jobs_mode = DEV.machine_mode = DEV.containers_mode = DEV.containers_file = "ok"
             DEV.discover_mode = DEV.open_mode = DEV.rewind_mode = "on"
-            DEV.restart_why = None
+            DEV.restart_why, DEV.window_state = None, "as"
             DEV.forget_presses()
             DEV.set()
             return self._json({"ok": True})
@@ -2223,6 +2269,13 @@ class Handler(BaseHTTPRequestHandler):
                 extra["why_not"] = why
             DEV.set()
             return self._json(dict({"ok": True, attr: mode}, **extra))
+        if path == "/dev/window":
+            state = (q.get("state") or [""])[0]
+            if state not in WINDOW_STATES + ("as",):
+                return self._json({"ok": False, "error": f"unknown state, use one of {list(WINDOW_STATES) + ['as']}"}, 400)
+            DEV.window_state = state
+            DEV.set()
+            return self._json({"ok": True, "window_state": DEV.window_state})
         if path == "/dev/forecast":
             mode = (q.get("mode") or [""])[0]
             if mode not in FORECAST_MODES:
@@ -2239,7 +2292,7 @@ class Handler(BaseHTTPRequestHandler):
                                "machine_mode": DEV.machine_mode, "restart_why": DEV.restart_why,
                                "containers_mode": DEV.containers_mode, "containers_file": DEV.containers_file,
                                "discover_mode": DEV.discover_mode, "open_mode": DEV.open_mode,
-                               "rewind_mode": DEV.rewind_mode,
+                               "rewind_mode": DEV.rewind_mode, "window_state": DEV.window_state,
                                "scenarios": SCENARIOS, "stream_modes": STREAM_MODES, "agent_modes": AGENT_MODES})
         if path == "/sw.js":
             script = _worker_script()

@@ -15,7 +15,7 @@ import os
 import threading
 import time
 
-from . import VERSION, actions, alerts, collect, config, containers, demos, discover, events, forecast, links, logs, machine, rewind, rules, slow, uptime
+from . import VERSION, actions, alerts, collect, config, containers, demos, discover, events, forecast, links, logs, machine, rewind, rules, slow, uptime, window
 from .store import History, SERIES
 from .util import safe
 
@@ -170,7 +170,8 @@ class App:
                                  services=watch["services"])
         # 1.5: the services Nadi finds by itself ([discover]) and the Open links ([open], `open = …`).
         self.discover = discover.Discover(watch.get("discover"), watch, store, root)
-        self.links = links.Links(watch, own_port=settings.port)
+        self.links = links.Links(watch, own_port=settings.port,
+                                 siblings=lambda port: self.containers.siblings(port))
         self._services_lock = threading.Lock()      # one services check at a time (_task_services)
         # Docker's containers, from the root helper's file (`[containers]`; off without it). Its
         # Restart shares the demos' lock: one press at a time, for every button.
@@ -182,6 +183,7 @@ class App:
         # buttons' lock: one press at a time, for every button.
         self.machine = machine.Machine(watch, store, root, on_event=self.reload_events, acting=self.demos._acting,
                                        on_upgraded=self._recount_updates)
+        self.window = window.Window(watch.get("restart_window"), watch, store, root)    # off without [restart_window]
         self._jobs_lock = threading.Lock()          # one jobs check at a time (_task_jobs)
         self.events = []
         self.slow_ready = threading.Event()
@@ -275,10 +277,10 @@ class App:
         ]
         if self.discover.on:        # before the services, so the first services check lists what it found
             quick.insert(2, Task("discover", discover.LOOK_S, self._task_discover))
-        if self.links.serve_on:     # after the services: the links are traced to them
-            quick.append(Task("open", links.LOOK_S, self._task_open))
         if self.machine.on:
             quick.append(Task("machine", 30, self.machine.look))
+        if self.window.on:          # not in the first pass: the page should not wait for it
+            quick.append(Task("window", window.LOOK_S, self.window.look, first_after=5))
         heavy = [
             Task("updates", 3600, self._task_updates, first_after=20),
             Task("folders", max(300, int(folders.get("every_s", 3600))), self._task_folders,
@@ -288,6 +290,8 @@ class App:
         threading.Thread(target=self._work_loop, args=(quick, self.slow_ready), name="nadi-quick",
                          daemon=True).start()
         threading.Thread(target=self._work_loop, args=(heavy, None), name="nadi-heavy", daemon=True).start()
+        if self.links.serve_on:     # its own thread: it asks every app Serve publishes, and one may hang
+            threading.Thread(target=self._open_loop, name="nadi-open", daemon=True).start()
 
     def shutdown(self):
         self.stop.set()
@@ -484,7 +488,7 @@ class App:
             "doors": slw["doors"],
             "shares": slw["shares"],
             "jobs": slw["jobs"],
-            "machine": self.machine.view(),
+            "machine": self._machine_card(self.machine.view()),
             "updates": slw["updates"],
             "procs": sec["procs"],
             "events": self.events,
@@ -568,6 +572,14 @@ class App:
             wait = min(t.next_at for t in tasks) - time.monotonic()
             if self.stop.wait(max(0.5, wait)):
                 return
+
+    def _open_loop(self):
+        """The Open links, after the first round of the quick tasks: the links are traced to the
+        services, the found ones too, and to the containers."""
+        while not self.slow_ready.wait(1.0):
+            if self.stop.is_set():
+                return
+        self._work_loop([Task("open", links.LOOK_S, self._task_open)], None)
 
     def _put(self, key, value):
         with self.lock:
@@ -725,18 +737,23 @@ class App:
         self.procs.watched = self._traced()      # programs in a found service are named by it too
 
     def _task_open(self):
-        """Every 5 minutes: what Tailscale Serve publishes, and whose page each one is (links.py)."""
+        """Every 5 minutes: what Tailscale Serve publishes, where a page answers, and whose page each
+        one is (links.py). Runs in its own thread (_open_loop)."""
         if not self.links.serve_on:
-            return
-        ports = links.read_serve(self.links.own_port)
+            return None
+        targets = links.read_serve(self.links.own_port)
+        ports = None if targets is None else self.links.check(targets)
         owners = {}
-        if ports:
+        if targets:                             # every served port, page or not: one may have a sibling's link
             sockets = collect.read_listen_sockets(self.root)
             owners = safe("open-owners", lambda: collect.port_services(
-                self.root, sockets, set(ports), os.getuid(), self._traced()), {}) or {}
+                self.root, sockets, {t.port for t in targets}, os.getuid(), self._traced()), {}) or {}
         with self._services_lock:               # never over a newer services check
             self.links.refresh(ports, owners)
             self._put("services", self._with_open(self.slow["services"]))
+        # Right after the server starts, its apps may still be starting: look again soon.
+        young = time.monotonic() - self.started_mono < links.LOOK_S
+        return links.SOON_S if targets and self.links.waiting and young else None
 
     def _task_doors(self):
         # One read of the kernel's listening sockets serves the doors, the shares and the demos.
@@ -837,7 +854,14 @@ class App:
 
     def act_machine(self, do, who):
         """A press on Install updates or Restart the server (API.md "The server card")."""
-        return self.machine.act(do, who)
+        status, body = self.machine.act(do, who)
+        if "machine" in body:
+            body["machine"] = self._machine_card(body["machine"])
+        return status, body
+
+    def _machine_card(self, card):
+        """`machine` of the snapshot: the buttons, and when a restart would interrupt nothing (window.py)."""
+        return dict(card, restart_window=self.window.view())
 
     def _task_jobs(self):
         # Also called after a press on Run now (act_job): one at a time.

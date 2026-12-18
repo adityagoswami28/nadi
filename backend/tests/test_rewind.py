@@ -542,8 +542,10 @@ class AppTests(unittest.TestCase):
     def test_a_moment_has_the_keys_of_the_live_snapshot(self):
         app, store = make_app(self)
         self.run_minute(app, MINUTE + 1)
+        app.window.view = lambda: {"state": "now"}
         live = app.snapshot()
         self.assertEqual(live["rewind"]["on"], True)
+        self.assertEqual(live["machine"]["restart_window"], {"state": "now"})
         with mock.patch.object(rewind.time, "time", lambda: MINUTE + 90.0):
             status, body = rewind.answer(app.rewind, "/api/moment", {"ts": [str(MINUTE + 30)]}, app.snapshot)
         moment = json.loads(body)
@@ -561,6 +563,8 @@ class AppTests(unittest.TestCase):
         self.assertEqual(moment["host"]["name"], live["host"]["name"])
         self.assertIsNone(moment["host"]["boot_ts"])
         self.assertEqual(moment["actions"], {k: False for k in live["actions"]})
+        self.assertEqual(list(moment["machine"]), list(live["machine"]))
+        self.assertIsNone(moment["machine"]["restart_window"])          # it says nothing of the past
         self.assertIsNone(moment["forecast"])
         self.assertEqual(moment["net"]["tailscale"], {"state": None, "ip": None, "name": None, "peers": []})
         self.assertEqual(moment["disks"][0]["mount"], "/")

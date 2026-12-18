@@ -55,3 +55,12 @@
 .mc-part .svc-ask-title { margin-top: 2px; }
 .mc-part .act-line { margin-top: 12px; }
 .mc-who { padding: 12px 16px 14px; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.45; color: var(--ink-2); }
+
+/* the next quiet time for a restart: the line, what comes before or after it, and what was checked
+   (the disclosure itself is the shared folders' .share-help) */
+.mc-mark.is-quiet { color: var(--ink-2); }
+.mc-line ~ .mc-meta { padding-left: 27px; }
+.mc-cost { color: var(--ink); font-weight: 600; }
+.mc-part > .share-help { margin-bottom: -10px; }
+.mc-checked { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.mc-checked li { overflow-wrap: anywhere; }

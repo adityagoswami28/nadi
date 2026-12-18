@@ -22,12 +22,24 @@ export function liveState() { return past.on ? nowCopy : state; }
 export const conn = {
   status: "connecting",                  // connecting | live | stale | lost
   lastEventAt: 0,                        // browser clock (ms) of the last event, or of the kept reading
+  heardAt: null,                         // performance.now() of the last event; null for a kept reading
   hasData: false,
   attempts: 0,
   kept: false,                           // the page shows the reading kept on this device; nothing live yet
   offline: false,                        // the device itself says it has no network at all
   settled: false,                        // the wait has lasted long enough to speak of it (PATIENCE_MS)
 };
+
+/**
+ * How long ago the last event came: { s, sure }. Two clocks tell it. The device's own can be set back
+ * or forward. performance.now() cannot, but in some browsers it stands still while the device sleeps.
+ * So the longer of the two counts, and `sure` is false when they do not agree.
+ */
+export function sinceHeard() {
+  const wall = (Date.now() - conn.lastEventAt) / 1000;
+  const mono = conn.heardAt === null ? null : (performance.now() - conn.heardAt) / 1000;
+  return { s: Math.max(0, wall, mono ?? 0), sure: mono !== null && Math.abs(wall - mono) < 5 };
+}
 
 const STALE_MS = 8000;                   // no event for this long: "stale"
 const DEAD_MS = 24000;                   // no event for this long: drop the stream and dial again
@@ -252,6 +264,7 @@ function onTick(e) {
 
 function arrived() {
   conn.lastEventAt = Date.now();
+  conn.heardAt = performance.now();
   conn.attempts = 0;
   answered = spoke = true;
   setStatus("live");
@@ -303,7 +316,7 @@ function watchdog() {
   if (!document.hidden && !es && closedForHidden) { redial(); return; }
   if (document.hidden || !es) return;
   const now = Date.now();
-  const quiet = now - (conn.lastEventAt || openedAt);
+  const quiet = conn.lastEventAt ? sinceHeard().s * 1000 : now - openedAt;
   if (conn.hasData && conn.status === "live" && quiet > STALE_MS) {
     setStatus("stale");
     settle();                                           // eight silent seconds were patience enough

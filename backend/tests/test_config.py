@@ -562,6 +562,28 @@ class FifteenTests(FileCase):
         self.assertIn("[rewind] has an unknown key 'days'", self.refused("[rewind]\ndays = 7\n"))
         self.assertIn("[rewind] must be a table", self.refused("rewind = 7\n"))
 
+    def test_restart_window(self):
+        self.assertIsNone(self.load("")[1]["restart_window"])
+        self.assertIsNone(config.default_watch()["restart_window"])
+        self.assertEqual(self.load("[restart_window]\n")[1]["restart_window"], {
+            "minutes": 30, "names": False, "hermes": "~/.hermes", "t3": "~/.t3/userdata", "ignore": []})
+        self.assertEqual(self.load('[restart_window]\nminutes = 45\nnames = true\nhermes = "/srv/hermes"\n'
+                                   't3 = "~/t3"\nignore = ["backup.timer", "4f1c9a", "backup.timer"]\n')[1]["restart_window"],
+                         {"minutes": 45, "names": True, "hermes": "/srv/hermes", "t3": "~/t3",
+                          "ignore": ["backup.timer", "4f1c9a"]})
+        for bad in ("4", "721", "30.0", "true", '"30"'):
+            self.assertIn("[restart_window] minutes must be a whole number between 5 and 720",
+                          self.refused("[restart_window]\nminutes = %s\n" % bad), bad)
+        self.assertIn("[restart_window] names must be true or false", self.refused("[restart_window]\nnames = 1\n"))
+        for bad in ('""', '"hermes"', "5", '"~asha/x"', '"/srv/\\u0007"'):
+            self.assertIn("[restart_window] hermes must be a full folder name",
+                          self.refused("[restart_window]\nhermes = %s\n" % bad), bad)
+        for bad in ('["--all"]', '["a b"]', "[5]", '["*.timer"]'):
+            self.assertIn("is not a unit name or a job id", self.refused("[restart_window]\nignore = %s\n" % bad), bad)
+        self.assertIn("at most 64", self.refused('[restart_window]\nignore = "backup"\n'))
+        self.assertIn("[restart_window] has an unknown key 'hours'", self.refused("[restart_window]\nhours = 1\n"))
+        self.assertIn("[restart_window] must be a table", self.refused("restart_window = true\n"))
+
     def test_logs_and_the_machine_buttons(self):
         _settings, watch = self.load('[actions]\nallow = ["asha@example.com"]\n[actions.logs]\n[actions.machine]\n')
         self.assertEqual(watch["actions"]["logs"], {"lines": 80})
@@ -594,12 +616,13 @@ class FifteenTests(FileCase):
         block = text.split("# ---------------------------------------------------------------- new in 1.5")[1]
         block = block.split("\n# ---")[0]
         lines = [line[2:] for line in block.split("\n") if line.startswith("# ")]
-        toml = "\n".join(line for line in lines if re.fullmatch(r"\[[a-z.]+\]|[a-z_]+ += .*", line))
+        toml = "\n".join(line for line in lines if re.fullmatch(r"\[[a-z._]+\]|[a-z0-9_]+ += .*", line))
         watch = self.load(toml + "\n")[1]
         self.assertEqual(watch["discover"], {"never": ["xdg-user-dirs.service"]})
         self.assertEqual(watch["open"], {"serve": True})
         self.assertEqual(watch["containers"]["restart"], True)
         self.assertEqual(watch["rewind"], {"keep_days": 7})
+        self.assertEqual((watch["restart_window"]["minutes"], watch["restart_window"]["names"]), (30, False))
         self.assertEqual(watch["actions"]["logs"], {"lines": 80})
         self.assertEqual(watch["actions"]["machine"], {"upgrade": True, "restart": True})
 

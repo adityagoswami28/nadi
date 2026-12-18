@@ -292,6 +292,42 @@ class ListTests(Case):
         opened = {i["name"]: i["open"] for i in c.view()["items"]}
         self.assertEqual(opened, {"home-automation": links[8123], "photo-db": None})
 
+    def test_the_first_port_with_a_link_and_links_newer_than_the_file(self):
+        page = {"url": "https://homelab.example.ts.net:9999/", "from": "serve", "public": False}
+        known = {}
+        c = self.make(open_for=known.get)
+        self.write([box("garden", 1, ports=[8888, 9999])])
+        c.refresh()
+        self.assertIsNone(c.view()["items"][0]["open"])
+        known[9999] = page                      # no new file: the link shows all the same
+        self.assertEqual(c.view()["items"][0]["open"], page)
+
+    def test_siblings_are_the_other_ports_of_the_one_container(self):
+        c = self.make()
+        self.assertEqual(c.siblings(8888), [])
+        self.write([box("garden", 1, ports=[8888, 9999, 9998]), box("notes", 2, ports=[7700, 7701]),
+                    box("notes-old", 3, ports=[7700, 7702])])
+        c.refresh()
+        self.assertEqual(c.siblings(8888), [9998, 9999])
+        self.assertEqual(c.siblings(5432), [])
+        self.assertEqual(c.siblings(7700), [])              # two containers name it: nothing decides
+        self.now += containers.PORTS_KEEP_S + 1             # the helper went quiet
+        self.assertEqual(c.siblings(8888), [])
+
+    def test_a_stopped_container_keeps_its_ports_for_the_link_a_while(self):
+        c = self.make(open_for=lambda port: {"url": "http://homelab.example.ts.net:%d/" % port})
+        self.step(c, [box("garden", 1, ports=[8888, 9999])])
+        stopped = box("garden", 1, state="exited", finished=T0)
+        self.step(c, [stopped])
+        item = c.view()["items"][0]
+        self.assertEqual((item["ports"], item["open"]["url"]), ([], "http://homelab.example.ts.net:8888/"))
+        self.assertEqual(c.siblings(8888), [9999])
+        self.step(c, [stopped, box("garden-new", 2, ports=[8888, 9999])])     # another one has them now
+        self.assertIsNone(c.find("garden")["open"])
+        self.step(c, [stopped], seconds=containers.PORTS_KEEP_S)
+        self.assertIsNone(c.find("garden")["open"])
+        self.assertEqual(c.siblings(8888), [])
+
     def test_a_broken_link_finder_costs_the_link_only(self):
         def broken(_port):
             raise RuntimeError("boom")

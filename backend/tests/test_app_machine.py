@@ -17,7 +17,7 @@ ASHA = fixtures.ASHA
 
 
 class AppMachineCase(unittest.TestCase):
-    def app(self, upgrade=False, restart=False, run=True):
+    def app(self, upgrade=False, restart=False, run=True, window=None):
         root = copy_root(self)
         store = Store(":memory:")
         self.addCleanup(store.close)
@@ -26,6 +26,8 @@ class AppMachineCase(unittest.TestCase):
         raw = {"jobs": jobs, "actions": {"allow": ["you@example.com"]}}
         if upgrade or restart:
             raw["actions"]["machine"] = {"upgrade": upgrade, "restart": restart}
+        if window is not None:
+            raw["restart_window"] = window
         watch = config.check_watch(raw)
         settings = config.Settings(["127.0.0.1"], 0, "/nonexistent", "/nonexistent", root, set())
         app = app_module.App(settings, watch, store, Root(root))
@@ -107,7 +109,31 @@ class ServerCardInTheAppTests(AppMachineCase):
         snap = self.snapshot(app)
         self.assertTrue(snap["actions"]["machine"])
         self.assertTrue(snap["machine"]["upgrade"]["offered"])
-        self.assertEqual(list(snap["machine"]), ["upgrade", "restart"])
+        self.assertEqual(list(snap["machine"]), ["upgrade", "restart", "restart_window"])
+        self.assertIsNone(snap["machine"]["restart_window"])             # without [restart_window]
+
+    def test_the_quiet_time_for_a_restart(self):
+        app = self.app(restart=True, window={"hermes": "/nonexistent", "t3": "/nonexistent"})
+        self.assertIn("window", self.started_tasks(app))
+        self.assertEqual(self.snapshot(app)["machine"]["restart_window"]["state"], "unknown")       # not looked yet
+        app.window.run = lambda argv, timeout: (0, "", "")
+        app.window.has_user = True
+        app.window.look()
+        card = self.snapshot(app)["machine"]
+        self.assertEqual((card["restart_window"]["state"], card["restart_window"]["complete"]), ("now", True))
+        self.assertIsNone(card["restart"]["last_ts"])
+        # the answer to a press carries the same card as the snapshot
+        self.systemd.unit("nadi-upgrade.service", ActiveState="activating")
+        app.machine.upgrade_on = True
+        status, body = app.act_machine("upgrade", ASHA)
+        self.assertEqual((status, list(body["machine"])), (200, ["upgrade", "restart", "restart_window"]))
+
+    def test_the_quiet_time_works_without_the_buttons(self):
+        app = self.app(run=False, window={})
+        names = self.started_tasks(app)
+        self.assertIn("window", names)
+        self.assertNotIn("machine", names)
+        self.assertNotIn("window", self.started_tasks(self.app(restart=True)))
 
 
 if __name__ == "__main__":

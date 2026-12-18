@@ -16,6 +16,10 @@ Look at the page before designing: run the mock in `trouble` and `calm` and read
   (`--font-sans`) for everything else. Small labels are the existing `.kicker`.
 - **Shapes.** Cards are `.card` (radius `--r-card`, 20 px), small things `--r-small` (12 px), pills fully round.
   One-pixel lines in `--line`. Shadows only `--shadow` and `--shadow-sheet`.
+- **The glow behind the lotus** (`.lotus-stage::before`, in `--mood`, as strong as `--glow`) fades to nothing before it
+  meets anything that would cut it: the top bar above, the tabs and the room beside it on a desktop, the sides of the
+  screen on a phone. The bars stay solid paper and the glow ends short of them. On a desktop its width follows
+  `--gap`, the space between the two columns. If the lotus or a bar moves, check that it still ends in time.
 - **Icons** are the hand-drawn line icons of `web/js/icons.js` (1.6 px stroke, round caps). A new icon is drawn
   in the same hand and added there. No emoji on the page, no icon fonts.
 - **Words before numbers.** Every figure sits beside a plain sentence saying what it means. Reuse `format.js`
@@ -251,6 +255,35 @@ verdict says "Restarting", never the last level), the page asks again
 every few seconds, and once the stream is back it says how long the server was away. After 5 minutes it says plainly
 that the server has not come back, and what to look at. Every button that acts, here and in the notes, carries
 `data-act`, so Rewind can hide them while the page shows the past.
+
+**The next quiet time** (`machine.restart_window`) stands first in "Restart the server", where the button is offered
+to this visitor. `web/js/quiet.js` turns the window into words, `machine.js` draws them. The pattern, for any advice
+about a good moment:
+
+- One strong line that answers "now or later", then quieter lines for what comes after or before it. "Good time to
+  restart: now until 2:30 PM." and "Then: Nightly backup at 2:40 PM." Or "Next quiet time: 2:10 to 4:00 PM." and
+  "Before that: a Hermes job is running."
+- The tick and the word "Good" only when the server itself said `now` in the last 6 minutes, everything was read and
+  nothing was running. When a source could not be read, the end of a running job was a guess, or the start of a
+  `later` window has passed and the server has not looked again, the line says "Looks quiet", has the plain clock, and
+  a line under it says why.
+- The page reads the window against the server's clock each time it draws (the last reading's `ts` and the time since),
+  so "now" turns into "The quiet time is over" while the page stays open. The clock can end a good time. It can never
+  begin one. Worked out more than 15 minutes ago, or in the future, it says that Nadi could not read what is planned.
+- The time since the last reading comes from two clocks (`sinceHeard` in `store.js`): the device's own, which can be
+  set back, and `performance.now()`, which may stand still while the device sleeps. The longer time counts. When they
+  do not agree, the line only says "Looks quiet".
+- While the server does not answer, the line says "Last heard: quiet until 2:30 PM." and never "now".
+- It only advises: the button never changes. The question "Restart the server?" says in one sentence what a restart
+  would interrupt, or what Nadi does not know. Only a "Good time" leaves that sentence out. It is set in place, so the
+  buttons are not rebuilt under a finger.
+- It changes quietly. It is not a live region, and it does not settle in again when its words change.
+- A stretch of time is written by `span` and `until` in `format.js`: "2:10 to 4:00 PM", "tomorrow 11:30 PM to
+  1:00 AM". The day is named when it is not today, and for the end when it is 12 hours away or more and on another day.
+
+**What was checked** is the small disclosure for what stands behind a claim: closed, under the button, the same
+`.share-help` as "First time on this Mac" in the shared folders. It lists each place with its count, says what could
+not be read and what is not counted, and stays open when the part is drawn again.
 
 ## The logs panel
 

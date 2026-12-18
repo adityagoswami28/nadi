@@ -56,7 +56,7 @@ the battery every 10 s on battery power and every 30 s while plugged in. Everyth
 ```json
 {
   "ts": 1797222662.1,
-  "version": "1.5.0",
+  "version": "1.6.0",
   "host": {
     "name": "homelab",
     "model": "15-inch laptop",
@@ -559,16 +559,48 @@ Where the address comes from, in this order:
    `/proc/<pid>/cgroup` that name the programs in `procs`), a probe whose `url` uses that port, or a container
    that publishes it (`containers.items[].ports`). The link is `https://<name>:<port><path>`, or `http://…` when
    Serve serves plain http there, without `:<port>` when it is 443 for https or 80 for http. One port with both:
-   the https one. A handler at a path other than `/` links to that path.
+   the https one. A handler at a path other than `/` links to that path. The link is given only when a page
+   answers behind it (below).
 3. Nothing found: `null`. Nadi never guesses.
+
+**The check.** An app can publish a port that is no page, such as a JSON API. So at the same 5 minute look Nadi sends
+one `GET` to the local address behind each link from Serve. The request has the path, the `Host` and the
+`X-Forwarded-Host` and `X-Forwarded-Proto` lines that Serve would send. It has no cookies and no login headers.
+
+| What answers | A page? |
+|---|---|
+| `2xx` with the content type `text/html` or `application/xhtml+xml`. A login page counts | Yes |
+| A redirect | Followed, at most 5 times, while the browser stays at the link's own address and under the handler's path. The last answer decides. A redirect to any other address is no page, and so is one to `127.0.0.1` written out in full, which leads a visitor to their own device |
+| `401` or `403` | Yes when the browser can get in from there: `WWW-Authenticate` asks for `Basic` or `Digest`, or the HTML has a password field. HTML that sends the browser on (`<meta http-equiv="refresh">`) counts as a redirect. Otherwise no |
+| Any other content type, any other `4xx`, `5xx`, a bad certificate behind `https://`, or no answer | No |
+
+Nadi connects only to the `127.0.0.1` or `localhost` port that Serve's table names. It never connects to an address
+from a redirect. Behind `https+insecure://` it takes any certificate, as Serve does. A check takes at most 5 seconds,
+redirects included, and reads at most 16 KB of an answer. The checks run 4 at a time, away from the other readings, so
+a port that hangs delays none of them. At most 64 links are checked. Nothing of an answer is kept, logged or sent to
+the page.
+
+A link that was good stays for two looks without a page and goes at the third, so an app that restarts keeps
+it. In the first 5 minutes after Nadi starts, it looks again after a minute while a served port does not answer yet.
+
+**Which port.** A service or a probe takes its own port. A container takes the first of its ports that has a page.
+When no port of a service or a probe has a page, it may take the link of a sibling port: another port published by
+the same container as its own port. This needs `[containers]`. When two siblings have a page, nothing says which one
+is meant and `open` is `null`. The same holds when two containers name the service's port. For example, an app's
+container publishes 8888, a JSON API with the health address the probe asks, and 9999, its web page. The probe and
+the container both link to 9999. Docker names no ports for a container that is not running, so its last ones count
+for the link for 10 more minutes.
+
+An `open = "…"` from the settings always wins. Nadi never checks it.
 
 Never linked: Nadi's own Serve entry (it is this page), a doors entry through Serve (a door links only through
 `open` in the settings), a listener that belongs to another account and matches no probe or container, and an
 address the server binds directly on its Tailscale address: such a page gets a link only from `open = …`.
 
 `tailscale` missing, logged out or refusing, or a Serve answer Nadi does not understand: no links from Serve, one
-line in Nadi's log, and the links from the settings still work. A service that is stopped keeps its link; the page
-says the page will not answer while it is stopped.
+line in Nadi's log, and the links from the settings still work. A service that is stopped keeps a link from Serve
+for up to 15 minutes, and gets it back at the first look that finds its page again. A link from the settings
+stays. The page says that it will not answer while the service is stopped.
 
 ## Services Nadi found by itself (`[discover]`)
 
@@ -737,6 +769,53 @@ Every press is written to the journal (`kind: "action"`, `level: "info"`) with w
 
 Whether a restart is waiting is `updates.reboot_required`: the card reads it from there.
 
+### The next quiet time for a restart (`machine.restart_window`, settings `[restart_window]`)
+
+When a restart would interrupt no scheduled job. It is advice: it never changes `restart.offered`, and the button
+works outside the window too. `null` without `[restart_window]`, and in a moment of the past.
+
+```json
+"restart_window": {
+  "ts": 1797600000.0,
+  "state": "later",
+  "start": 1797603000.0,
+  "end": 1797609900.0,
+  "before": {"label": "Photo index", "source": "user", "ts": 1797601500.0},
+  "next": {"label": "Nightly backup", "source": "system", "ts": 1797610200.0},
+  "busy": [{"label": "A Hermes job", "source": "hermes", "until": 1797600600.0}],
+  "complete": false,
+  "sources": [
+    {"key": "system", "label": "System timers", "state": "ok", "jobs": 21, "frequent": 1, "say": null},
+    {"key": "t3", "label": "T3 Code", "state": "unread", "jobs": 0, "frequent": 0, "say": "T3 Code's tasks could not be read."}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `ts` | When it was worked out. The page treats one older than 15 minutes, or more than 10 seconds in the future, as unknown |
+| `state` | `now` (a window is open), `later` (the next one starts at `start`: a forecast, which does not turn into `now` by itself), `none` (no gap is long enough in the next 48 hours), `unknown` (no source could be read) |
+| `start`, `end` | The window. `start` is `ts` or earlier when `state` is `now`. `end` is `null` when nothing is planned before the 48 hours end. Both `null` for `none` and `unknown` |
+| `before` | With `later`: the first planned job that is still ahead and comes before the window, or `null` when only what runs now is in the way. `null` for the other states |
+| `next` | The job that ends the window, or `null`. `ts` is its earliest start, and the window ends 5 minutes before it |
+| `busy` | What is running now and would be interrupted. `until` is a guess from earlier runs, or `null` when nobody knows. At most 5 |
+| `complete` | `false` when a source that is there could not be read in full. The page then never calls the time safe, and names the source |
+| `sources` | Every place Nadi looked, in a fixed order: `system`, `user`, `cron`, `hermes`, `t3`, `updates`. `state` is `ok`, `absent` (not on this server; it does not touch `complete`), `partial` (some of it could not be read or understood, or there was more than Nadi looks at) or `unread`. `jobs` counts what is planned, `frequent` those left out because they run every 30 minutes or more often. `say` is one plain sentence for `partial` and `unread` |
+
+T3 Code's agents at work now are in `busy` as "A T3 Code agent" or "2 T3 Code agents", with `until` `null`. The
+label of a Hermes job or a T3 Code task is "A Hermes job" or "A T3 Code task", because their names can be
+private and everyone who can open the page sees them. `names = true` shows the real names. Nadi never reads a prompt.
+
+A client may say that now is a good time only when all of this is true: `state` is `now`, `complete` is `true`,
+`busy` is empty, `end` is still ahead, and `ts` is recent (the page takes 6 minutes, three looks) by a clock that
+the client can trust. After the `start` of a `later` window has passed, the page says "Looks quiet" until the next
+answer. The server looks again within seconds of that start.
+
+When Nadi is in doubt, the source is `partial` or the job stays in `busy`. A cron job counts for as long as cron
+waits for it. A program that a cron job left running, or that an `@reboot` line started, counts for its first 6
+hours and is then a program that stays. A service that a timer started and that is no one-shot makes its source
+`partial` after 6 hours, because it may be either.
+
 A server that does not come back by itself after a restart would lock everyone out. So before offering it, Nadi
 checks, every 5 minutes, from files any account may read:
 
@@ -815,7 +894,7 @@ reads in its 30 second doors check (see "The root helper's files" below).
 | `items[].ports` | The TCP ports it publishes on the server, sorted |
 | `items[].mem` | Bytes of memory, read by Nadi from the container's cgroup (`/sys/fs/cgroup/system.slice/docker-<id>.scope/memory.current`). `null` when not running or not found |
 | `items[].ok` | `false` when it is trouble (below), else `true`. A container is never judged while `state` is not `ok` |
-| `items[].open` | As for a service (see "Open"): only through Serve, for a published port |
+| `items[].open` | As for a service (see "Open"): only through Serve, for the first published port that has a page |
 | `items[].can` | `["restart"]` when `actions.containers` is `true`, `state` is `ok`, the container is `running`, `restarting`, `exited` or `created`, and no press is under way. Else `[]` |
 
 The list holds at most 32: trouble first, then the running ones, then the rest, each by name. A container that

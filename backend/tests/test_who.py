@@ -91,6 +91,7 @@ class ServeTests(WhoCase):
             got = self.ask(peer, headers(("Tailscale-User-Login", "you@example.com"),
                                          ("Tailscale-User-Name", "Asha Rao")))
             self.assertEqual(got, {"can_act": True, "name": "Asha", "device": None, "why": None}, peer)
+            self.assertEqual(got.login, "you@example.com", peer)
         self.assertEqual(self.calls, [])                          # Serve already said who: nothing to run
         self.assertEqual(self.owner_asked[0], ("127.0.0.1", 50123, 10800))
         self.assertEqual(self.owner_asked[2][0], "127.0.0.1")     # the mapped form is the same address
@@ -201,6 +202,7 @@ class TailnetTests(WhoCase):
         got = self.ask(PHONE)
         self.assertEqual(got, {"can_act": True, "name": "Asha", "device": "phone", "why": None})
         self.assertEqual(self.calls, [(["tailscale", "whois", "--json", PHONE], 5)])
+        self.assertEqual(got.login, "you@example.com")              # beside the body, never in it
 
     def test_a_forged_login_header_from_another_machine_is_ignored(self):
         self.answer = (0, whois(login="guest@example.com", display="Guest Person", computed="tablet"), "")
@@ -396,3 +398,40 @@ class KernelTests(unittest.TestCase):
         self.assertFalse(who.is_local("192.0.2.77"))              # an address set aside for examples: nobody has it
         self.assertTrue(who.is_local("not an address"))           # cannot be told: never believed
         self.assertFalse(who.is_local("192.0.2.77"))              # the second time from memory
+
+    def test_only_no_such_address_means_another_machine(self):
+        """A bind that fails for any other reason cannot tell: "this machine", never believed,
+        and not kept. "Another machine" is kept for a minute only."""
+        import errno
+        who.forget()
+        self.addCleanup(who.forget)
+        failures = []
+        clock = [1000.0]
+
+        class Probe:
+            def __init__(self, *_args):
+                pass
+
+            def bind(self, _address):
+                err = failures.pop(0)
+                if err is not None:
+                    raise OSError(err, os.strerror(err))
+
+            def close(self):
+                pass
+
+        for name, value in (("_socket", Probe), ("_mono", lambda: clock[0])):
+            self.addCleanup(setattr, who, name, getattr(who, name))
+            setattr(who, name, value)
+        for err in (errno.EACCES, errno.EPERM, errno.EADDRINUSE, errno.ENOBUFS, errno.EINVAL):
+            failures.append(err)
+            self.assertTrue(who.is_local("100.64.0.20"), err)       # cannot tell: treated as this machine
+        failures.append(errno.EADDRNOTAVAIL)
+        self.assertFalse(who.is_local("100.64.0.20"))                # asked again: nothing was kept
+        self.assertFalse(who.is_local("100.64.0.20"))                # kept now: no bind
+        self.assertEqual(failures, [])
+        clock[0] += who.LOCAL_NO_S + 1
+        failures.append(None)                                        # the server has taken the address since
+        self.assertTrue(who.is_local("100.64.0.20"))
+        self.assertTrue(who.is_local("100.64.0.20"))                 # "this machine" stays kept
+        self.assertEqual(failures, [])

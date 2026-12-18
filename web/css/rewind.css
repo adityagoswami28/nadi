@@ -1,0 +1,176 @@
+/* Nadi: Rewind. The button in the top bar, the ribbon under it while the page shows the past, the
+   time bar docked at the bottom, and the quiet the page takes on while it shows a moment of the
+   past (html[data-rewound]). js/rewind.js fills and shows them; the shells and where they dock are
+   in rooms.css. Uses the tokens of app.css and motion.css only; see docs/design.md. */
+
+/* ------------------------------------------------------------------ the button */
+.rewind-btn[aria-pressed="true"] { background: var(--wash); }
+.rewind-btn .ico { width: 22px; height: 22px; }
+
+/* ------------------------------------------------------------------ the page while it shows the past */
+/* a wash over the paper: the page reads as a page of the past, nothing changes colour */
+html[data-rewound] body { background-image: linear-gradient(var(--wash), var(--wash)); }
+html[data-rewound] .hero-sky { opacity: .35; }
+/* a minute that kept only the vitals has no verdict: its word is not a level's */
+html[data-rewound="vitals"] .verdict-level { --lv: var(--ink-3); color: var(--ink-3); }
+/* the sparklines are the last five minutes of the present: they have nothing to say about a past minute */
+html[data-rewound] .tile-viz.is-spark, html[data-rewound] #record-mini { opacity: 0; }
+/* the past cannot be pressed: every action is gone (rewind.js and actions.js stop a press as well).
+   "See the logs" stays: it reads, and opens the lines up to the minute shown (logs.js logsMoment).
+   So does the logs panel's Copy: it copies the lines that were read. */
+html[data-rewound] [data-act]:not([data-act="logs"], [data-act="copy-logs"]) { display: none !important; }
+/* moving through time changes things in place: nothing arrives, nothing slides. The whole page under
+   the top bar: the hero, the strip of tabs and its badges (from a tablet up it is part of the page),
+   the rooms, a section that comes or goes, and the verdict in the top bar. No pseudo-element inside
+   :is(), where an engine that does not forgive it would drop the whole rule. */
+html[data-rewound] :is(.layout, .top-verdict),
+html[data-rewound] :is(.layout, .top-verdict) *,
+html[data-rewound] :is(.layout, .top-verdict) *::before,
+html[data-rewound] :is(.layout, .top-verdict) *::after { animation: none !important; }
+/* the greeting is about now ("Good evening"): the past has none, and its place stays so nothing jumps */
+html[data-rewound] .greeting { visibility: hidden; }
+/* the strip of tabs sticks over the page from a tablet up: it takes the same wash as the paper */
+@media (min-width: 768px) {
+  html[data-rewound] .tabbar { background-image: linear-gradient(var(--wash), var(--wash)); }
+  html[data-rewound][data-theme="light"] .tabbar {
+    background-image: linear-gradient(var(--wash), var(--wash)), url("../icons/grain.png");
+    background-size: auto, 128px 128px;
+  }
+}
+/* the pill in the top bar says "past": its dot is hollow and does not beat (main.js) */
+html[data-shows-past] .live-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ink-2); }
+/* the verdict in the top bar on a phone is the past's: the Rewind clock stands before it */
+.top-verdict-past { display: none; }
+html[data-rewound] .top-verdict-past { display: inline-grid; color: var(--ink-2); }
+
+/* ------------------------------------------------------------------ the ribbon */
+/* its own layer: on an iPhone what is drawn over a part that never stops moving needs one */
+.rewind-ribbon { transform: translateZ(0); }
+.rewind-ribbon-in { gap: 8px 10px; }
+.rr-say { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; color: var(--ink); }
+.rr-icon { display: inline-grid; flex: none; font-size: 20px; color: var(--ink-2); }
+.rr-icon .ico { width: 20px; height: 20px; }
+.rr-words { min-width: 0; text-wrap: pretty; }
+.rr-time { font-weight: 700; }
+.rr-kept { color: var(--ink-2); }
+.rr-chip {
+  display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 44px; padding: 0 12px;
+  border-radius: 99px; font-weight: 650; font-size: 13.5px; color: var(--lv);
+}
+.rr-chip::before {
+  content: ""; position: absolute; inset: 6px 0; border-radius: 99px; z-index: -1;
+  background: var(--card); border: 1px solid var(--line-2);
+}
+.rr-chip { position: relative; isolation: isolate; }
+.rr-chip-icon { display: inline-grid; font-size: 17px; }
+.rr-chip-icon .ico { width: 17px; height: 17px; }
+.tb-back {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; min-height: 44px; padding: 0 6px;
+  font-weight: 650; font-size: 14px; color: var(--accent-ink); white-space: nowrap;
+  text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px;
+}
+
+/* on a phone the time bar is always out while the page shows the past and says the time, right
+   under the thumb with "Back to now": the ribbon is only the chip that says how the server is now,
+   and stands only when there is one (rewind.js) */
+@media (max-width: 767px) {
+  .rr-say { display: none; }
+  .rewind-ribbon-in { justify-content: flex-end; padding-top: 2px; padding-bottom: 2px; }
+}
+
+/* ------------------------------------------------------------------ the time bar */
+.timebar { transform: translateZ(0); }
+/* stacked on a phone and a tablet:
+     the time it shows ............ Back to now
+     the strip, the whole width
+     −15  −1   [1 h | 24 h | 7 d]   +1  +15
+     what it has to say            */
+.timebar-in {
+  display: grid; align-items: center; gap: 4px;
+  grid-template-columns: 44px 44px minmax(0, 1fr) 44px 44px;
+  grid-template-areas:
+    "when when when back back"
+    "strip strip strip strip strip"
+    "b15 b1 range f1 f15"
+    "say say say say say";
+  padding-top: 2px; padding-bottom: 2px;
+}
+.tb-when { grid-area: when; display: flex; flex-direction: column; justify-content: center; gap: 2px; min-width: 0; min-height: 44px; }
+.tb-time { font: 650 16px/1.2 var(--font-sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tb-level { display: inline-flex; align-items: center; gap: 5px; min-width: 0; font: 600 12.5px/1.2 var(--font-sans); color: var(--lv, var(--ink-2)); }
+.tb-level > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tb-level-icon { display: inline-grid; flex: none; font-size: 15px; }
+.tb-level-icon .ico { width: 15px; height: 15px; }
+.tb-back { grid-area: back; justify-self: end; }
+.tb-range { grid-area: range; justify-self: center; }
+/* as tall as the steps beside it: 44 px, a thumb's height */
+.tb-range .seg-btn { min-width: 40px; min-height: 38px; padding: 0 9px; }
+.tb-b15 { grid-area: b15; } .tb-b1 { grid-area: b1; } .tb-f1 { grid-area: f1; } .tb-f15 { grid-area: f15; }
+.tb-step {
+  display: inline-grid; place-items: center; width: 44px; height: 44px; border-radius: var(--r-small);
+  font: 650 14px/1 var(--font-sans); font-variant-numeric: tabular-nums; color: var(--ink);
+  background: var(--wash);
+}
+.tb-step:disabled { color: var(--ink-3); background: none; }
+@media (hover: hover) { .tb-step:not(:disabled):hover { background: color-mix(in srgb, var(--ink) 10%, transparent); } }
+.tb-step:not(:disabled):active { transform: scale(.96); }
+.tb-say { grid-area: say; padding: 0 0 4px; font-size: 14px; line-height: 1.35; color: var(--ink-2); text-wrap: pretty; }
+
+/* the strip: the worst level of each stretch as a tick (taller is worse, so colour is never alone),
+   gaps as gaps, and the handle. 44 px tall, so a thumb finds it. */
+.tb-strip {
+  grid-area: strip; position: relative; height: 44px; min-width: 0; border-radius: var(--r-small);
+  cursor: ew-resize; touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.tb-strip:focus-visible { outline-offset: 2px; }
+.tb-track { position: absolute; inset: 8px 0; border-radius: 8px; background: var(--wash); }
+.tb-marks { position: absolute; left: 0; right: 0; top: 8px; width: 100%; height: 28px; overflow: visible; }
+.tb-mark { fill: var(--m); }
+.tb-mark[data-level="ok"] { fill: color-mix(in srgb, var(--s1) 42%, transparent); }
+.tb-gaps { position: absolute; inset: 8px 0; }
+/* never thinner than a mark a finger and an eye can find, even a few minutes on a week */
+.tb-gap { position: absolute; top: 0; bottom: 0; min-width: 3px; }
+/* off: hatched; Nadi not running: hatched more lightly; only the vitals kept: greyed */
+.tb-gap[data-kind="off"] { background: repeating-linear-gradient(135deg, var(--line-2) 0 1.5px, transparent 1.5px 6px); }
+.tb-gap[data-kind="blind"] { background: repeating-linear-gradient(135deg, var(--line) 0 1.5px, transparent 1.5px 6px); }
+.tb-gap[data-kind="unkept"] { background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.tb-handle {
+  position: absolute; top: 2px; bottom: 2px; width: 2px; margin-left: -1px; border-radius: 1px;
+  background: var(--ink); pointer-events: none;
+}
+.tb-knob {
+  position: absolute; left: 50%; top: -1px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%;
+  background: var(--card); border: 2px solid var(--ink); box-shadow: var(--shadow);
+}
+.tb-handle.is-now { margin-left: -2px; }
+.tb-handle.is-off { opacity: .45; }
+.tb-strip.is-dragging .tb-knob { transform: scale(1.2); }
+@media (prefers-reduced-motion: no-preference) { .tb-knob { transition: transform var(--t-quick) var(--ease-out); } }
+
+/* a laptop: one row across the whole window */
+@media (min-width: 1024px) {
+  .timebar-in {
+    gap: 2px 8px;
+    grid-template-columns: minmax(150px, auto) 44px 44px minmax(0, 1fr) 44px 44px auto auto;
+    grid-template-areas:
+      "when b15 b1 strip f1 f15 range back"
+      ".    .   .  say   .  .   .     .";
+  }
+  .tb-when { padding-right: 8px; }
+  .tb-say { padding: 0; }
+  .tb-range { justify-self: start; margin-left: 4px; }
+}
+
+/* ------------------------------------------------------------------ ways into the past */
+/* a journal entry opens its note, which has "See this moment" */
+.entry[aria-haspopup] { cursor: pointer; border-radius: var(--r-small); }
+@media (hover: hover) { .entry[aria-haspopup]:hover .entry-title { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; } }
+.entry[aria-haspopup]:focus-visible { outline-offset: 2px; }
+/* a chart in the vitals sheet: the minute the page shows */
+.chart-then line { stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 3 3; }
+.chart-then .chart-reflabel { font-weight: 650; }
+/* on a laptop the line for words keeps its room, so the bar never changes height under the pointer */
+@media (min-width: 1024px) {
+  .tb-say { min-height: 18px; }
+  .tb-say[hidden] { display: block; visibility: hidden; }
+}

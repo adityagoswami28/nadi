@@ -4,7 +4,7 @@
 import { $, $$, h, setText, changed, differs, reducedMotion } from "./dom.js";
 import { isNum, duration, greeting, prettyHost, when } from "./format.js";
 import { hydrateIcons, icon, levelIcon, LEVEL_WORD } from "./icons.js";
-import { state, conn, on, start } from "./store.js";
+import { state, conn, past, on, start } from "./store.js";
 import { initLotus, renderLotus, holdBreath, deepBreath } from "./lotus.js";
 import { initTiles, renderTiles, renderSparks } from "./tiles.js";
 import { initSections, renderSections, fitJournal } from "./sections.js";
@@ -17,6 +17,10 @@ import { initDemos, renderDemos } from "./demos.js";
 import { initShares, renderShares } from "./shares.js";
 import { initOffline, lineWord, lineWords, noPulseWords, paintBanner, lift } from "./offline.js";
 import { initRooms, openRooms, renderRooms } from "./rooms.js";
+// the server card: Install updates, Restart the server, and the page while the server restarts
+import { initMachine, renderMachineCard } from "./machine.js";
+import { initLogs } from "./logs.js";
+import { initRewind } from "./rewind.js";
 
 const root = document.documentElement;
 const LEVELS = ["ok", "watch", "warn", "crit"];
@@ -38,24 +42,35 @@ function sentence(text) {
   return /[.!?…]$/.test(t) ? t : t + ".";
 }
 
+/** A moment of the past (Rewind) that kept only the vitals: it has no verdict to show. */
+const vitalsOnly = (st) => st.rewound === true && st.kept === "vitals";
+
 function renderVerdict(st) {
   const v = st.verdict || {};
   const level = LEVELS.includes(v.level) ? v.level : "ok";
   if (root.dataset.level !== level) root.dataset.level = level;
+  const unkept = vitalsOnly(st);
 
   const box = $("#verdict");
-  const words = [level, v.headline, v.summary];
+  const words = [level, v.headline, v.summary, unkept];
   const issues = (Array.isArray(v.issues) ? v.issues : []).filter(Boolean);
   const keys = issues.map((it, i) => (typeof it.key === "string" && it.key ? it.key : "issue-" + i));
   // New words or another list of issues change the height of what is said here, and everything
   // under it would jump. Where things stand is noted first, so they can glide to their new place.
-  const glide = (differs(box, words) || differs($("#issues"), keys)) && issuesSeen && !reducedMotion() && !document.hidden
-    ? standing() : null;
+  // Moving through time (Rewind) changes them in place: nothing glides.
+  const glide = (differs(box, words) || differs($("#issues"), keys)) && issuesSeen && !reducedMotion() && !document.hidden &&
+    !past.on && !past.turning ? standing() : null;
 
   if (changed(box, words)) {
-    $("#verdict-icon").replaceChildren(levelIcon(level));
-    setText($("#verdict-headline"), sentence(v.headline || { ok: "At peace", watch: "A little restless", warn: "Needs a look", crit: "In distress" }[level]));
-    setText($("#verdict-summary"), v.summary || "");
+    $("#verdict-icon").replaceChildren(levelIcon(unkept ? "unknown" : level));
+    if (unkept) {
+      const days = st.rewind?.keep_days;
+      setText($("#verdict-headline"), "Only the vitals were kept.");
+      setText($("#verdict-summary"), `For this minute Nadi kept the six vitals and not the rest: the verdict, what was running and the busiest programs are kept ${isNum(days) ? `for ${days} day${days === 1 ? "" : "s"}` : "for a few days"}, and only while Rewind is on.`);
+    } else {
+      setText($("#verdict-headline"), sentence(v.headline || { ok: "At peace", watch: "A little restless", warn: "Needs a look", crit: "In distress" }[level]));
+      setText($("#verdict-summary"), v.summary || "");
+    }
   }
 
   paintVerdictWord();
@@ -158,9 +173,9 @@ function renderIssues(issues, keys, move) {
 
 /** What may be pushed about when the verdict's words or its issues change: the rows, and the page under them. */
 function standing() {
-  // under the hero stands the rest of the page; on a phone, where the page is rooms, only the vitals
+  // under the hero stands the rest of the page; on a phone, where the hero is in the Pulse room, only the vitals
   const vitals = $("#vitals");
-  const under = vitals && !vitals.closest(".content") ? vitals : $(".content");
+  const under = vitals && $(".hero").closest(".room") ? vitals : $(".content");
   const els = [$("#verdict-summary"), ...Array.from(issueRows.values(), (r) => r.li), $("#hero-extra"), under];
   return els.filter(Boolean).map((el) => [el, el.getBoundingClientRect().top]);
 }
@@ -194,8 +209,10 @@ function cssMs(name, fallback) {
 /** While we cannot hear the server, the verdict is only what we last heard. Say so, once the wait has lasted. */
 function paintVerdictWord() {
   if (!conn.hasData) return;
+  if (past.on && vitalsOnly(state)) { setText($("#verdict-word"), "Vitals only"); return; }
   const level = LEVELS.includes(root.dataset.level) ? root.dataset.level : "ok";
-  const old = conn.settled && (conn.status === "lost" || conn.kept);
+  // a moment of the past says how it was then; "last heard" is about the line to the present
+  const old = !past.on && conn.settled && (conn.status === "lost" || conn.kept);
   setText($("#verdict-word"), (old ? "Last heard: " : "") + LEVEL_WORD[level]);
 }
 
@@ -220,11 +237,14 @@ function renderConn() {
   if (root.dataset.conn !== s) root.dataset.conn = s;
   // the reading on the page is the one kept on this device, and the server has not spoken yet
   root.toggleAttribute("data-kept", conn.kept);
-  setText(liveWord, lineWord(conn));
+  // a minute of the past is on the page: the pill says so, never "live" (the line itself is said once it is down)
+  const pastShown = past.on && s === "live" && !conn.kept;
+  root.toggleAttribute("data-shows-past", pastShown);
+  setText(liveWord, pastShown ? "past" : lineWord(conn));
   const dim = s === "stale" || s === "lost" || conn.kept;
   if (dimmed && !dim) lift();
   dimmed = dim;
-  holdBreath(dim);
+  holdBreath(dim || past.on);           // a moment of the past is still: the lotus does not breathe
   paintVerdictWord();
   if (conn.hasData) renderShares();        // "Ready" becomes "Last heard: ready" while the line is down
   renderBanner();
@@ -247,7 +267,7 @@ function renderBanner() {
 }
 
 function beat() {
-  if (reducedMotion() || document.hidden || !liveDot.animate) return;
+  if (reducedMotion() || document.hidden || past.on || !liveDot.animate) return;     // the past does not beat
   liveDot.animate([{ transform: "scale(1)", opacity: 0.55 }, { transform: "scale(2.6)", opacity: 0 }], { duration: 900, easing: "ease-out" });
 }
 
@@ -256,9 +276,15 @@ function beat() {
 const wideScreen = matchMedia("(min-width: 1024px)");
 const midScreen = matchMedia("(min-width: 768px) and (max-width: 1023px)");      // a tablet
 
+/** The height of Rewind's time bar where it is docked over the page (from a tablet up), else 0. */
+function dockHeight() {
+  const dock = $("#timebar");
+  return dock && !dock.hidden && getComputedStyle(dock).position === "fixed" ? dock.offsetHeight : 0;
+}
+
 /**
- * "The machine" lives under the lotus from a tablet up, and before "Ways in" on a phone (in the
- * Doors room). Under the lotus it shows as much as there is room for: on a desktop what the window
+ * "The machine" lives under the lotus from a tablet up, and in the Doors room on a phone, after
+ * the server card. Under the lotus it shows as much as there is room for: on a desktop what the window
  * leaves, so the lotus and the verdict are never pushed out of view; on a tablet what the issues
  * leave beside the lotus. That is all of it, or its first lines (the name, the model, what it
  * runs), or only its heading. The heading opens the rest. A fold or an unfold made by hand is kept.
@@ -305,7 +331,7 @@ function placeMachine() {
   const slots = [$("#hero-extra"), $("#lotus-extra")];
   const home = wide ? slots[0] : midScreen.matches ? slots[1] : null;
   if (home) { if (sec.parentElement !== home) home.append(sec); }
-  else if (slots.includes(sec.parentElement)) $("#sec-doors").before(sec);
+  else if (slots.includes(sec.parentElement)) $("#sec-machine-card").after(sec);
   if (machineByHand !== null) {
     setMachine(machineByHand ? true : 0);
     holdVerdict(home === slots[1] && machineByHand);
@@ -317,7 +343,7 @@ function placeMachine() {
   setMachine(true);
   // how much too tall it is whole: on a desktop for the window, on a tablet for the room the
   // verdict and its issues leave beside the lotus
-  const over = wide ? hero.offsetHeight - (window.innerHeight - $(".topbar").offsetHeight)
+  const over = wide ? hero.offsetHeight - (window.innerHeight - $(".topbar").offsetHeight - dockHeight())
     : $(".lotus-stage").offsetHeight - $(".verdict-block").offsetHeight;
   if (over <= 0) return;
   const rows = $$("#machine .machine-row");
@@ -329,10 +355,10 @@ function placeMachine() {
 function stickHero() {
   const hero = $(".hero");
   if (!wideScreen.matches) { hero.style.top = ""; return; }
-  const bar = $(".topbar").offsetHeight;
-  const room = window.innerHeight - bar;
+  const bar = $(".topbar").offsetHeight, dock = dockHeight();
+  const room = window.innerHeight - bar - dock;
   const tall = hero.offsetHeight;
-  hero.style.top = (tall > room ? window.innerHeight - tall - 16 : bar) + "px";
+  hero.style.top = (tall > room ? window.innerHeight - dock - tall - 16 : bar) + "px";
 }
 
 function arrange() {
@@ -341,7 +367,30 @@ function arrange() {
   stickHero();
 }
 
+/**
+ * The heights CSS needs to keep things clear of each other: the top bar (the conn banner and the
+ * Rewind ribbon make it taller), under which the strip of rooms sticks; and the time bar, docked
+ * over the bottom of the page from a tablet up, which the page leaves room for.
+ */
+function measureBars() {
+  const top = $(".topbar").offsetHeight + "px", dock = dockHeight() + "px";
+  if (root.style.getPropertyValue("--top-h") !== top) root.style.setProperty("--top-h", top);
+  if (root.style.getPropertyValue("--dock-h") !== dock) root.style.setProperty("--dock-h", dock);
+}
+
 // ---------------------------------------------------------------- go
+
+/**
+ * The page turned to a minute of the past or back to now (Rewind). The words that belong to now
+ * follow: the pill in the top bar says "past", the verdict is no longer read out (scrubbing would
+ * read it minute by minute), and "What is running" says "What was running". The greeting is hidden
+ * by rewind.css.
+ */
+function turnTime() {
+  $("#verdict").setAttribute("aria-live", past.on ? "off" : "polite");
+  setText($("#sec-services-title"), past.on ? "What was running" : "What is running");
+  renderConn();
+}
 
 function renderFast(st) {
   renderLotus(st);
@@ -362,21 +411,31 @@ function init() {
   initOutlook();
   initDemos();
   initShares();
+  initLogs();
   initOffline();
+  initMachine();             // before the line is listened to below: a restart from here speaks for it
   // on a phone the sections are carried into four rooms, and carried back when the window grows
   initRooms({ rearranged: arrange, closeNote });
+  // Rewind: the button in the top bar, its time bar and ribbon, the page drawn at another minute
+  initRewind();
+  measureBars();
   wideScreen.addEventListener("change", arrange);
   midScreen.addEventListener("change", arrange);
   let resizeRaf = 0;
-  window.addEventListener("resize", () => { cancelAnimationFrame(resizeRaf); resizeRaf = requestAnimationFrame(arrange); }, { passive: true });
+  window.addEventListener("resize", () => { cancelAnimationFrame(resizeRaf); resizeRaf = requestAnimationFrame(() => { measureBars(); arrange(); }); }, { passive: true });
   if (typeof ResizeObserver === "function") {
     // the column grew or shrank (an issue came or went): the machine takes the room that is left
     let heroRaf = 0;
     new ResizeObserver(() => { cancelAnimationFrame(heroRaf); heroRaf = requestAnimationFrame(arrange); }).observe($(".hero"));
-    // one of the two columns of sections grew or shrank: the journal ends its column level with the other
+    // a stack of sections grew or shrank, or its room came into view: the journal takes its length again
     let colsRaf = 0;
     const cols = new ResizeObserver(() => { cancelAnimationFrame(colsRaf); colsRaf = requestAnimationFrame(fitJournal); });
     for (const col of $$(".sections-col")) cols.observe(col);
+    // the top bar grew (a banner, the Rewind ribbon) or the time bar came or went: what sticks and what docks moves with them
+    let barsRaf = 0;
+    const bars = new ResizeObserver(() => { cancelAnimationFrame(barsRaf); barsRaf = requestAnimationFrame(() => { measureBars(); arrange(); }); });
+    bars.observe($(".topbar"));
+    if ($("#timebar")) bars.observe($("#timebar"));
   }
   $("#machine-fold").addEventListener("click", () => {
     // from the heading alone, or from its first lines, a tap shows all of it; from all of it, it folds
@@ -384,13 +443,15 @@ function init() {
     arrange();
   });
 
-  on("snapshot", (st, { first, kept }) => {
+  on("snapshot", (st, { first, kept, turned }) => {
+    if (turned) turnTime();
     renderGreeting(st);
     renderFast(st);
     renderSections(st);
     renderOutlook(st);
     renderDemos(st);
     renderShares(st);
+    renderMachineCard(st);
     renderNotes(st);
     renderSparks();
     renderDetail(st, true);
@@ -402,6 +463,7 @@ function init() {
       if (!kept) lift();
     }
     renderRooms(st);
+    holdBreath(dimmed || past.on);
   });
   on("tick", (st) => {
     if (!conn.hasData) return;

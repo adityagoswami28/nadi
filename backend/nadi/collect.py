@@ -788,6 +788,53 @@ def service_key(text, uid, watched):
     return next((watched[scope, part] for part in parts if (scope, part) in watched), None)
 
 
+def port_services(root, sockets, ports, uid, watched, max_fds=4096):
+    """Which watched or found service listens on each of `ports` -> {port: service key}.
+
+    `sockets` is read_listen_sockets' list, `watched` is {(scope, unit name): key} as for
+    service_key. Only sockets of `uid` (Nadi's own account) count: a process of that account
+    holds the socket as `socket:[inode]` among its open files, and its `/proc/<pid>/cgroup` names
+    the service. Listeners of other accounts (root's docker-proxy, say) are never traced. Reads
+    files only; a process whose files cannot be read is passed over.
+    """
+    want = {inode: port for port, owner, inode in sockets or () if owner == uid and inode and port in ports}
+    if not want or not watched:
+        return {}
+    goal = set(want.values())
+    out = {}
+    for name in root.listdir("/proc"):
+        if not (name.isascii() and name.isdigit()):
+            continue
+        base = "/proc/" + name
+        try:
+            if os.stat(root.p(base)).st_uid != uid:
+                continue
+            fds = os.listdir(root.p(base + "/fd"))
+        except OSError:
+            continue
+        if len(fds) > max_fds:
+            continue
+        held = set()
+        for fd in fds:
+            try:
+                link = os.readlink(root.p(base + "/fd/" + fd))
+            except (OSError, ValueError):
+                continue
+            if link.startswith("socket:[") and link.endswith("]") and _plain_number(link[8:-1]):
+                port = want.get(int(link[8:-1]))
+                if port is not None:
+                    held.add(port)
+        if not held:
+            continue
+        key = service_key(root.all_text(base + "/cgroup"), uid, watched)
+        if key:
+            for port in held:
+                out.setdefault(port, key)
+            if goal <= set(out):
+                break
+    return out
+
+
 class ProcsCollector:
     TOP = 8
 

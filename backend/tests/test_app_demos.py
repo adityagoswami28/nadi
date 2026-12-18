@@ -118,7 +118,7 @@ class ServiceButtonTests(AppCase):
             app._task_services()
             snap = self.snapshot(app)
             self.assertEqual([s["can"] for s in snap["services"]], [["stop"], []])      # no restart: it was not asked for
-            self.assertEqual(snap["actions"], {"agent": False, "demos": False, "services": True})
+            self.assertEqual(snap["actions"], {"agent": False, "demos": False, "services": True, "logs": False, "containers": False, "jobs": False, "machine": False})
             status, body = app.act_service("chess", "stop", fixtures.WHO)
             chess = self.snapshot(app)["services"][0]
             self.assertEqual((status, body["service"]), (200, chess))
@@ -164,10 +164,10 @@ class WithDemosTests(DemosCase):
         self.street()
         app = self.app()
         snap = self.snapshot(app)
-        self.assertEqual((snap["actions"], snap["demos"]), ({"agent": False, "demos": True, "services": False}, {"ts": None, "items": []}))
+        self.assertEqual((snap["actions"], snap["demos"]), ({"agent": False, "demos": True, "services": False, "logs": False, "containers": False, "jobs": False, "machine": False}, {"ts": None, "items": []}))
         app._task_doors()
         snap = self.snapshot(app)
-        self.assertEqual(snap["actions"], {"agent": False, "demos": True, "services": False})
+        self.assertEqual(snap["actions"], {"agent": False, "demos": True, "services": False, "logs": False, "containers": False, "jobs": False, "machine": False})
         self.assertIsInstance(snap["demos"]["ts"], float)
         items = snap["demos"]["items"]
         self.assertEqual([(i["kind"], i["project"], i["ports"], i["state"], i["can_start"]) for i in items], [

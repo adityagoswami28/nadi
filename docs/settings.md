@@ -45,14 +45,15 @@ One block for each service to watch. A watched service that is down raises the v
 
 | Key | Type | Needed | What it does |
 |---|---|---|---|
-| `key` | text | yes | A short name, unique in the list. Letters, digits, `.`, `_` and `-`. |
+| `key` | text | yes | A short name, unique in the list. Letters, digits, `.`, `_` and `-`. It may not start with `auto.`: Nadi gives that to the services it finds by itself (see [`[discover]`](#discover)). |
 | `label` | text | yes | The name shown on the page. |
 | `what` | text | no | One line under the label saying what the service is for. |
 | `scope` | `"user"`, `"system"` or `"probe"` | yes | `"user"`: a systemd user unit of the user Nadi runs as. `"system"`: a system unit. `"probe"`: an http health address, for things systemd cannot tell you about. |
-| `unit` | text | for `user` and `system` | The unit name, such as `"tailscaled.service"`. |
+| `unit` | text | for `user` and `system` | The unit name, such as `"tailscaled.service"`. Letters, digits and `@ _ . : - \`, as systemd writes names (a `-` it escaped is `\\x2d` in this file); never starting with `-`, and no `*`, `?` or `[`. |
 | `url` | text | for `probe` | The address to ask. It must start with `http://`. It counts as healthy when it answers `200`. |
 | `buttons` | list of `"start"`, `"stop"`, `"restart"` | no, `user` only | What the people in `[actions] allow` may do to it from its note. The note shows the ones that fit: `start` while it is down, `restart` and `stop` while it runs. `"stop"` needs `"start"` beside it, so that a stop can be undone from the page. The unit's name must end in `.service`. Left out, the note has no buttons. |
 | `expect` | table | no, `probe` only | Values the answer must contain. The answer is read as JSON and each key here must have exactly this value. |
+| `open` | an http or https address | no | The address of the service's own page. Its note and its lamp get an "Open" link. No login in it, at most 512 characters. Everyone who can read the page sees it, so never put a token, a password or a secret path in it. Without it, [`[open]`](#open) may find the page by itself. |
 
 ```toml
 [[services]]
@@ -69,6 +70,7 @@ what = "Every phone's photos"
 scope = "user"
 unit = "photo-library.service"
 buttons = ["start", "stop", "restart"]
+open = "http://100.64.0.10:8420/"
 
 [[services]]
 key = "notes"
@@ -92,6 +94,7 @@ One block for each way into the server. A closed door raises the verdict to "In 
 | `what` | text | no | One line under the label. |
 | `check` | `"port"`, `"tailscale"` or `"lan"` | yes | `"port"`: something is listening on a TCP port. `"tailscale"`: Tailscale reports that it is connected. `"lan"`: the server has a local address and its router answers a ping. |
 | `port` | number | for `port` | The TCP port to look for. |
+| `open` | an http or https address | no | The address of the door's own page, such as a web console. Its tile gets an "Open" link. The same rules as for a service: everyone who can read the page sees it, so no token in it. |
 
 ```toml
 [[doors]]
@@ -166,6 +169,7 @@ One block for each scheduled job, meaning a systemd timer and the service it sta
 | `unit` | text | yes | The name the timer and its service share, without an ending: `"backup"` for `backup.timer` and `backup.service`. |
 | `scope` | `"user"` or `"system"` | yes | Whether it is a user timer or a system timer. |
 | `max_age_h` | number of hours | no | Complain when the last run is older than this. Use it for a job that must not be skipped, such as a backup. |
+| `run` | `true` or `false` | no (`false`) | `true` puts "Run now" in the job's note, for the people in [`[actions] allow`](#actions). Nadi starts the job's service once, without waiting for it. A `"system"` job also needs `./deploy.sh root-setup`, which lets Nadi's account start exactly the jobs that say `run = true`. |
 
 ```toml
 [[jobs]]
@@ -175,6 +179,7 @@ what = "Copies your data to the second disk"
 unit = "backup"
 scope = "system"
 max_age_h = 36
+run = true
 ```
 
 Default: no jobs.
@@ -275,9 +280,11 @@ every target. Run them in `~/nadi/backend` with `NADI_CONFIG=~/nadi/nadi.toml`.
 
 ## `[actions]`
 
-Without this table Nadi only reads, and answers nothing but `GET` and `HEAD`. With it, the page can gain three
-things: the button "Ask an agent" on things that have failed and a list of demo servers with a Stop button, each set up
-by its own table below, and the buttons of a watched service, named in its [`[[services]]`](#services) entry. A table that allows nobody and sets up no agent switches no button on: Nadi still
+Without this table Nadi only reads, and answers nothing but `GET` and `HEAD`. With it, the page can gain buttons:
+"Ask an agent" on things that have failed, a list of demo servers with a Stop button, the logs, and "Install updates"
+and "Restart the server", each set up by its own table below; the buttons of a watched service, named in its
+[`[[services]]`](#services) entry; "Run now", with `run` in a [`[[jobs]]`](#jobs) entry; and Restart on a container,
+with `restart` in [`[containers]`](#containers). A table that allows nobody and sets up no agent switches no button on: Nadi still
 answers nothing but `GET` and `HEAD`.
 
 | Key | Type | Default | What it does |
@@ -346,6 +353,123 @@ allow = ["you@example.com"]
 
 [actions.demos]
 roots = ["~/projects"]
+```
+
+`[actions.logs]` puts "See the logs" in the note of a service or a job. Leave it out and nobody reads logs from the
+page.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `lines` | number, 10 to 200 | `80` | How many of the newest lines the panel shows. |
+
+Only the people in `allow` get the logs, checked the same way as a button. Logs can hold secrets (a token in a
+crash, an address with a key in it), so Nadi never keeps them: not in its history, not in an alert, and the page
+does not save them either. For the logs of a system service, Nadi's account must be in the `adm` or
+`systemd-journal` group (Ubuntu's first user is in `adm`).
+
+`[actions.machine]` puts two buttons on the server card. Leave it out and there are none. Both need
+`./deploy.sh root-setup`.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `upgrade` | `true` or `false` | `false` | "Install updates": `apt-get update` and `apt-get upgrade`, in a root service of its own. Never `dist-upgrade`, never removes a package, keeps config files you changed. |
+| `restart` | `true` or `false` | `false` | "Restart the server". Offered only while the server would come back by itself: nothing on the root disk is encrypted, no line of `/etc/crypttab` waits for a passphrase at boot, and every other drive in `/etc/fstab` has `nofail` or `noauto`. The card says which check failed. |
+
+One of these runs at a time, at most one restart in 10 minutes, and never a restart while updates install. Each
+press is written in the journal with who asked.
+
+```toml
+[actions]
+allow = ["you@example.com"]
+
+[actions.logs]
+lines = 80
+
+[actions.machine]
+upgrade = true
+restart = true
+```
+
+## `[discover]`
+
+What is running also lists the services of your own user that the settings do not name, marked "New" for a
+week. Off without this table. The table on its own switches it on.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `never` | list of unit names, at most 64 | `[]` | Units that are never listed, such as `["xdg-user-dirs.service"]`. |
+
+Nadi looks every 5 minutes. It lists a unit of your own user (`systemctl --user`) when its unit file is in
+`~/.config/systemd/user` or `~/.local/share/systemd/user`, it is enabled or running, it is not a one-shot and no timer
+starts it, and it is not already in `[[services]]`, in `never`, or in the demo list. At most 24 are listed.
+
+A service found this way shows its lamp and its note, and nothing more: no buttons, no place in the verdict, no
+alert. A quick experiment should never wake you. To give it buttons and alerts, name its unit in `[[services]]`;
+the note shows the lines to paste. Its key on the page starts with `auto.`, which is why a key in the settings may
+not.
+
+```toml
+[discover]
+never = ["xdg-user-dirs.service"]
+```
+
+## `[open]`
+
+An "Open" link for each page Tailscale Serve publishes on this server. Off without this table.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `serve` | `true` or `false` | `true` | Read Serve's table (`tailscale serve status --json`) every 5 minutes, and link each page to the service, probe or container that listens behind it. |
+
+Nadi links a page only when it can tell what answers there: a program of its own account inside a service it
+lists, a probe on that port, or a container that publishes the port. Anything else gets no link: write `open = "…"`
+in its entry instead. That key works with or without this table. Nadi never links its own Serve address. A page
+that Serve opens to the whole internet (Funnel) is linked too, and its note says so. Every link, found or written by
+hand, is visible to everyone who can read the page: an address must never carry a token.
+
+```toml
+[open]
+serve = true
+```
+
+## `[containers]`
+
+The Docker containers in What is running, with their state, memory and restarts. Off without this table. It needs
+the root helper: Docker's socket belongs to root, so `./deploy.sh root-setup` installs a small root service that
+asks Docker every 30 seconds and writes a file Nadi reads. The file is read through the primary group of the
+account Nadi runs as: root-setup writes that group (`id -gn` on the server) into the helper's unit, and makes no
+group of its own. Without the helper, the section says so and shows the command. Restart goes to the container's
+full id from that file, never to its name, so a container made since under the same name is not restarted.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `restart` | `true` or `false` | `false` | A Restart button in a container's note, for the people in [`[actions] allow`](#actions). |
+| `what` | table of container names and lines | `{}` | One line under a container's name, also said in the Restart question. Each line at most 200 characters. |
+
+A container whose restart policy says it should run (`always`, `unless-stopped`, `on-failure`) and that is not
+running, or that restarted 3 times in 10 minutes, raises the verdict to "Needs a look" and sends an alert, like a
+watched service. A container without a policy that has ended is listed for a day, quietly.
+
+```toml
+[containers]
+restart = true
+what = { photo-db = "The photo library's database. The library cannot save while it restarts." }
+```
+
+## `[rewind]`
+
+Rewind: drag the whole page back in time and see the server as it was. Off without this table.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `keep_days` | whole number, 1 to 30 | `7` | How many days of moments to keep. The vitals of the last 90 days stay as before. |
+
+Once a minute Nadi keeps one more row in its history file: the verdict, each CPU thread's load, the services,
+containers, doors, shares and jobs, and the busiest programs. About 10 MB for 7 days. Logs are never kept.
+
+```toml
+[rewind]
+keep_days = 7
 ```
 
 ## `[deploy]`

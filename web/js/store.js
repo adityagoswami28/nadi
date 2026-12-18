@@ -1,10 +1,24 @@
 // Nadi: the live reading. One EventSource, the latest snapshot, a five-minute memory for
 // sparklines, and an honest idea of how fresh the data is. The last full reading is also kept
 // on the device, so the page can open with it before the server has said a word.
+//
+// Rewind (rewind.js) can put a moment of the past on the page. `state` is always what the page
+// shows; while it shows the past, the live readings go on arriving into a copy of their own
+// (`liveState()`), and the page is told of them with "behind", not "snapshot" or "tick".
 
 import { isNum } from "./format.js";
 
-export const state = {};                 // the latest snapshot, with ticks merged on top
+export const state = {};                 // what the page shows: the latest snapshot with ticks merged on top, or a moment
+const nowCopy = {};                      // the live readings while the page shows a moment
+
+/**
+ * Rewind's part of the page's time. `on`: the page shows a moment (`at`, the start of its minute).
+ * `turning`: the page is being drawn at another time just now; nothing replays an arrival.
+ */
+export const past = { on: false, at: null, turning: false };
+
+/** The latest live reading, whichever time the page shows. */
+export function liveState() { return past.on ? nowCopy : state; }
 export const conn = {
   status: "connecting",                  // connecting | live | stale | lost
   lastEventAt: 0,                        // browser clock (ms) of the last event, or of the kept reading
@@ -25,8 +39,9 @@ const LIVE_POINTS = 150;                 // 5 minutes at one reading every 2 s
 const PATIENCE_MS = 2500;
 
 // snapshot, tick, conn and beat as before; "wake" when the page comes back to life after it showed
-// a kept reading or spoke of a lost line.
-const listeners = { snapshot: new Set(), tick: new Set(), conn: new Set(), beat: new Set(), wake: new Set() };
+// a kept reading or spoke of a lost line; "behind" for a live reading that came while the page
+// shows the past (it is not drawn).
+const listeners = { snapshot: new Set(), tick: new Set(), conn: new Set(), beat: new Set(), wake: new Set(), behind: new Set() };
 export function on(evt, fn) { listeners[evt].add(fn); return () => listeners[evt].delete(fn); }
 function emit(evt, ...args) {
   for (const fn of listeners[evt]) {
@@ -70,7 +85,7 @@ function pushLive(ts) {
     live.t.push(last + 2);
     for (const k of LIVE_KEYS) live.series[k].push(null);
   }
-  const r = readingFromState(state);
+  const r = readingFromState(liveState());
   live.t.push(ts);
   for (const k of LIVE_KEYS) live.series[k].push(r[k]);
   const extra = live.t.length - LIVE_POINTS;
@@ -93,7 +108,7 @@ async function seedLive() {
     }
     live.t = t.concat(live.t).slice(-LIVE_POINTS);
     for (const k of LIVE_KEYS) live.series[k] = series[k].concat(live.series[k]).slice(-LIVE_POINTS);
-    emit("tick", state, { seeded: true });
+    if (!past.on) emit("tick", state, { seeded: true });
   } catch (err) { /* sparklines simply start empty */ }
 }
 
@@ -129,7 +144,7 @@ export function keep(now = false) {
   if (!now && Date.now() - keptAt < KEEP_EVERY_MS) return;
   keptAt = Date.now();
   try {
-    localStorage.setItem(KEEP_KEY, JSON.stringify({ v: 1, at: conn.lastEventAt, state }));
+    localStorage.setItem(KEEP_KEY, JSON.stringify({ v: 1, at: conn.lastEventAt, state: liveState() }));
     keptFor = conn.lastEventAt;
   } catch { /* private mode or a full store: the page simply opens empty next time */ }
 }
@@ -202,18 +217,20 @@ function onSnapshot(e) {
   let data;
   try { data = JSON.parse(e.data); } catch { return; }
   if (!data || typeof data !== "object") return;
-  for (const k of Object.keys(state)) if (!(k in data)) delete state[k];
-  Object.assign(state, data);
+  const into = liveState();
+  for (const k of Object.keys(into)) if (!(k in data)) delete into[k];
+  Object.assign(into, data);
   // Coming back to life: after a kept reading, after trouble the page spoke of, or after a long sleep.
   const woke = conn.kept || (conn.hasData && (conn.settled || Date.now() - conn.lastEventAt > HIDDEN_CLOSE_MS));
   const first = !conn.hasData;
   conn.hasData = true;
   conn.kept = false;
   arrived();
-  pushLive(state.ts);
-  emit("snapshot", state, { first });
+  pushLive(into.ts);
+  if (past.on) emit("behind", into);
+  else emit("snapshot", state, { first });
   emit("beat");
-  if (woke) emit("wake");
+  if (woke && !past.on) emit("wake");
   if (!heardLive) { heardLive = true; seedLive(); }
   keep();
 }
@@ -223,10 +240,12 @@ function onTick(e) {
   let data;
   try { data = JSON.parse(e.data); } catch { return; }
   if (!data || typeof data !== "object") return;
-  Object.assign(state, data);
+  const into = liveState();
+  Object.assign(into, data);
   arrived();
-  pushLive(state.ts);
-  emit("tick", state, {});
+  pushLive(into.ts);
+  if (past.on) emit("behind", into);
+  else emit("tick", state, {});
   emit("beat");
   keep();
 }
@@ -266,10 +285,15 @@ function close() {
   clearTimeout(retryTimer);
 }
 
+// While the server restarts (the server card, machine.js) the page asks every few seconds, so it
+// can say how long it was away; otherwise the waits grow to 15 seconds.
+let hurried = false;
+export function hurry(on) { hurried = !!on; }
+
 function scheduleRetry() {
   conn.attempts += 1;
   if ((!conn.hasData || conn.kept) && conn.attempts > 1) setStatus("lost");
-  const wait = Math.min(15000, 1500 * Math.pow(1.6, Math.min(conn.attempts - 1, 6)));
+  const wait = Math.min(hurried ? 3000 : 15000, 1500 * Math.pow(1.6, Math.min(conn.attempts - 1, 6)));
   clearTimeout(retryTimer);
   retryTimer = setTimeout(() => { if (!document.hidden) open(); else closedForHidden = true; }, wait);
 }
@@ -345,4 +369,41 @@ export function start() {
   window.addEventListener("pageshow", (e) => { if (e.persisted) redial(); });
   window.addEventListener("online", onNetwork);
   window.addEventListener("offline", onNetwork);
+}
+
+// ---------------------------------------------------------------- the past (rewind.js)
+
+/** Put everything in `from` into `to`, and nothing else. */
+function swap(to, from) {
+  for (const k of Object.keys(to)) delete to[k];
+  Object.assign(to, from);
+}
+
+/**
+ * Draw a moment of the past (GET /api/moment) with the page's own renderers. The live readings
+ * go on arriving into a copy of their own. Every part is told with "snapshot", in place: nothing
+ * that arrives on this turn of time is animated (past.turning).
+ */
+export function showMoment(moment) {
+  if (!conn.hasData || !moment || typeof moment !== "object") return;
+  if (!past.on) { swap(nowCopy, state); past.on = true; }
+  swap(state, moment);
+  past.at = isNum(moment.at) ? moment.at : null;
+  turn();
+}
+
+/** Back to the present: the page shows the latest live reading again. */
+export function showNow() {
+  if (!past.on) return;
+  swap(state, nowCopy);
+  swap(nowCopy, {});
+  past.on = false;
+  past.at = null;
+  turn();
+}
+
+function turn() {
+  past.turning = true;
+  try { emit("snapshot", state, { first: false, turned: true }); }
+  finally { past.turning = false; }
 }

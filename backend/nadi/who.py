@@ -35,6 +35,7 @@ every request. A request through Serve needs no program at all, so nothing is ke
 runs on a timer.
 """
 
+import errno
 import ipaddress
 import json
 import socket
@@ -57,8 +58,11 @@ TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115
 TCP_TABLE = "/proc/net/tcp"     # the kernel's list of TCP connections, with the user each belongs to
 TCP_TABLE_MAX = 4 * 1024 * 1024
 LOCAL_MAX = 64
+LOCAL_NO_S = 60.0       # "not this machine's" is believed this long: an address can be added later
 
-_local = {}             # address -> is it one of this machine's own
+_local = {}             # address -> (is it one of this machine's own, good until on the monotonic clock or None)
+_socket = socket.socket         # stood in for by the tests
+_mono = time.monotonic
 _lock = threading.Lock()
 _asking = threading.Lock()      # one question to Tailscale at a time, however many requests wait
 _cache = {}             # peer address -> (good until, on the monotonic clock; who it is, or None)
@@ -99,27 +103,37 @@ def socket_owner(peer_ip, peer_port, local_port, table=TCP_TABLE):
 
 def is_local(address):
     """Is this address one of this machine's own? A socket can be bound only to an address the
-    machine has, so trying that is the question. No program is run and nothing is sent."""
+    machine has, so trying that is the question. No program is run and nothing is sent.
+
+    Only the kernel's "no such address here" (EADDRNOTAVAIL) means another machine. Any other
+    failure (out of sockets, refused by a sandbox) cannot tell, so the answer is "this machine",
+    which is never believed, and it is not kept. "Another machine" is kept for a minute only,
+    since the server may take that address later; "this machine" is kept."""
     address = str(address)
+    now = _mono()
     with _lock:
-        if address in _local:
-            return _local[address]
+        hit = _local.get(address)
+        if hit is not None and (hit[1] is None or hit[1] > now):
+            return hit[0]
     try:
         parsed = ipaddress.ip_address(address)
-        probe = socket.socket(socket.AF_INET6 if parsed.version == 6 else socket.AF_INET, socket.SOCK_DGRAM)
+        probe = _socket(socket.AF_INET6 if parsed.version == 6 else socket.AF_INET, socket.SOCK_DGRAM)
     except (OSError, ValueError):
         return True                                    # cannot be told: treated as this machine, so not believed
     try:
         probe.bind((address, 0))
         found = True
-    except OSError:
+    except OSError as exc:
+        if exc.errno != errno.EADDRNOTAVAIL:
+            return True                                # cannot be told: not believed, and not kept
         found = False
     finally:
         probe.close()
     with _lock:
+        _local.pop(address, None)
         while len(_local) >= LOCAL_MAX:
             _local.pop(next(iter(_local)))
-        _local[address] = found
+        _local[address] = (found, None if found else now + LOCAL_NO_S)
     return found
 
 
@@ -243,8 +257,17 @@ def _lookup(address):
     return found
 
 
-def _answer(can_act, why, name=None, device=None):
-    return {"can_act": can_act, "name": name, "device": device, "why": why}
+class Answer(dict):
+    """The body of `GET /api/me`, which also carries, outside the body, the login Tailscale
+    vouched for (`login`): the one name of a person that no device or display name can borrow.
+    It is never sent to the page."""
+    login = None
+
+
+def _answer(can_act, why, name=None, device=None, login=None):
+    out = Answer(can_act=can_act, name=name, device=device, why=why)
+    out.login = login
+    return out
 
 
 def _identify(peer_ip, headers, actions, conn):
@@ -275,7 +298,7 @@ def _identify(peer_ip, headers, actions, conn):
         name = _first_name(_header(headers, "Tailscale-User-Name"), login)
         if login == "tagged-devices" or login not in allow:
             return _answer(False, "not-allowed", name)
-        return _answer(True, None, name)
+        return _answer(True, None, name, login=login)
 
     if not _tailnet(peer):
         return _answer(False, "unknown-device")
@@ -288,7 +311,7 @@ def _identify(peer_ip, headers, actions, conn):
         return _answer(False, "unknown-device")
     if found["tagged"] or found["login"] not in allow:
         return _answer(False, "not-allowed", found["name"], found["device"])
-    return _answer(True, None, found["name"], found["device"])
+    return _answer(True, None, found["name"], found["device"], login=found["login"])
 
 
 def identify(peer_ip, headers, actions, conn=None):
@@ -301,6 +324,7 @@ def identify(peer_ip, headers, actions, conn=None):
     request from this machine is never believed.
     Returns the body of `GET /api/me`:
         {"can_act": bool, "name": str | None, "device": str | None, "why": str | None}
+    as an `Answer`, whose `login` is the login Tailscale vouched for when `can_act` is true.
     `why` says why not: "not-enabled", "unknown-device", "not-allowed"; None when allowed.
     Never raises.
     """

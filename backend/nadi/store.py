@@ -5,6 +5,8 @@ On disk (SQLite, WAL, in the data folder): one row per minute kept 90 days,
 the newest 2000 events, and a small key/value table for Nadi's own state.
 Two small tables for the outlook and the record: the gaps in the watching
 (`outages`) and the battery's health once a day (`battery_day`).
+With `[rewind]`, one more row a minute (`moment`, added in 1.5): what the page needs to
+draw the server at that minute, compressed, written with the minute row (rewind.py).
 """
 
 import collections
@@ -128,6 +130,11 @@ class Store:
             self.db.execute("CREATE INDEX IF NOT EXISTS outages_end ON outages (end_ts)")
             self.db.execute("CREATE TABLE IF NOT EXISTS battery_day (day INTEGER PRIMARY KEY, "
                             "health_pct REAL NOT NULL, cycles INTEGER, n INTEGER NOT NULL)")
+            # Added in 1.5 (Rewind): one row a minute, beside the minute row. `level` is the verdict's
+            # level as a number (rules.LEVELS), so the strip never has to open `data`; `data` is the
+            # moment as compact JSON compressed with zlib, in the layout named by `format`.
+            self.db.execute("CREATE TABLE IF NOT EXISTS moment (ts INTEGER PRIMARY KEY, "
+                            "format INTEGER NOT NULL, level INTEGER, data BLOB NOT NULL)")
             self.db.commit()
 
     def close(self):
@@ -178,9 +185,13 @@ class Store:
             return self.db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
 
     # ---- minute rows
-    def write_minute(self, ts, n, values, maxes):
+    def write_minute(self, ts, n, values, maxes, moment=None):
         """Save one minute's row. A minute that already has one (Nadi was restarted inside it,
-        or the clock was set back) is merged with it, each side weighted by its samples."""
+        or the clock was set back) is merged with it, each side weighted by its samples.
+
+        `moment` is (format, level, data) for Rewind, written in the same transaction. A minute
+        that already has one gets the newer one: a moment can't be averaged. When the moment
+        alone can't be written, the minute row still is."""
         marks = ", ".join("?" * (2 + _N + len(MAXES)))
         values, maxes, n = list(values), list(maxes), int(n)
         with self.lock:
@@ -192,13 +203,22 @@ class Store:
                 maxes = [b if a is None else a if b is None else max(a, b) for a, b in zip(was_max, maxes)]
                 n += was_n
             self.db.execute("INSERT OR REPLACE INTO minute VALUES (%s)" % marks, [int(ts), n] + values + maxes)
+            if moment is not None:
+                try:
+                    self.db.execute("INSERT OR REPLACE INTO moment (ts, format, level, data) VALUES (?, ?, ?, ?)",
+                                    (int(ts), int(moment[0]), moment[1], sqlite3.Binary(moment[2])))
+                except sqlite3.Error as exc:
+                    log_once("moment-write", "a moment for Rewind can't be saved (%s); the vitals still are" % exc)
             self.db.commit()
 
-    def prune(self, now):
-        """Drop what is older than the history is kept: minute rows, and the outages with them."""
+    def prune(self, now, moments_before=None):
+        """Drop what is older than the history is kept: minute rows, and the outages with them.
+        With `moments_before`, also Rewind's moments older than that."""
         with self.lock:
             self.db.execute("DELETE FROM minute WHERE ts < ?", (int(now - KEEP_MINUTES_S),))
             self.db.execute("DELETE FROM outages WHERE end_ts < ?", (now - KEEP_MINUTES_S,))
+            if moments_before is not None:
+                self.db.execute("DELETE FROM moment WHERE ts < ?", (int(moments_before),))
             self.db.commit()
 
     def minute_rows(self, start, end):
@@ -310,6 +330,93 @@ class Store:
         with self.lock:
             return self.db.execute(sql, args).fetchall()
 
+    # ---- Rewind's moments (rewind.py). The minute rows answer too, for the vitals.
+    def moment(self, ts):
+        """The moment row of one minute: (format, level, data), or None."""
+        with self.lock:
+            return self.db.execute("SELECT format, level, data FROM moment WHERE ts = ?", (int(ts),)).fetchone()
+
+    def oldest_moment(self, start):
+        """The time of the oldest moment at or after `start`, or None."""
+        with self.lock:
+            return self.db.execute("SELECT MIN(ts) FROM moment WHERE ts >= ?", (int(start),)).fetchone()[0]
+
+    def kept_minutes(self, start, end, moments_from):
+        """The minutes with start <= ts <= end that have a row: {ts: True when it has a moment
+        at or after `moments_from`, False when only the vitals}."""
+        with self.lock:
+            out = {r[0]: False for r in self.db.execute(
+                "SELECT ts FROM minute WHERE ts >= ? AND ts <= ?", (int(start), int(end)))}
+            for (ts,) in self.db.execute("SELECT ts FROM moment WHERE ts >= ? AND ts <= ? AND ts >= ?",
+                                         (int(start), int(end), int(moments_from))):
+                out[ts] = True
+        return out
+
+    def kept_beside(self, ts, moments_from):
+        """The nearest minutes before and after `ts` (not `ts` itself) that have a minute row or a
+        moment at or after `moments_from`: (before, after), each None when there is none."""
+        ts = int(ts)
+        with self.lock:
+            before = [self.db.execute("SELECT MAX(ts) FROM minute WHERE ts < ?", (ts,)).fetchone()[0],
+                      self.db.execute("SELECT MAX(ts) FROM moment WHERE ts < ? AND ts >= ?",
+                                      (ts, int(moments_from))).fetchone()[0]]
+            after = [self.db.execute("SELECT MIN(ts) FROM minute WHERE ts > ?", (ts,)).fetchone()[0],
+                     self.db.execute("SELECT MIN(ts) FROM moment WHERE ts > ? AND ts >= ?",
+                                     (ts, int(moments_from))).fetchone()[0]]
+        before = [b for b in before if b is not None]
+        after = [a for a in after if a is not None]
+        return (max(before) if before else None), (min(after) if after else None)
+
+    def moment_levels(self, start, step, n, moments_from):
+        """The worst level of the moments at or after `moments_from` in each of `n` marks of `step`
+        seconds from `start`: {mark index: level number}. Grouped in SQL from the small `level`
+        column, so no row is opened."""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT (ts - ?) / ? AS b, MAX(level) FROM moment WHERE ts >= ? AND ts < ? GROUP BY b",
+                (int(start), int(step), int(max(start, moments_from)), int(start + step * n))).fetchall()
+        return {b: level for b, level in rows if 0 <= b < n}
+
+    def moment_holes(self, start, end):
+        """The first and last moment with start <= ts < end, and every two neighbours among them
+        that leave 2 minutes or more empty (a row stands for its whole minute):
+        (first, last, [(prev, next)]). Found in SQL, so only the holes come back."""
+        with self.lock:
+            first, last = self.db.execute("SELECT MIN(ts), MAX(ts) FROM moment WHERE ts >= ? AND ts < ?",
+                                          (int(start), int(end))).fetchone()
+            holes = self.db.execute(
+                "SELECT prev, ts FROM (SELECT ts, LAG(ts) OVER (ORDER BY ts) AS prev FROM moment "
+                "WHERE ts >= ? AND ts < ?) WHERE ts - prev >= 180", (int(start), int(end))).fetchall()
+        return first, last, holes
+
+    def minute_runs(self, start, end):
+        """The stretches the minute rows with start <= ts < end cover, as [(first, last)]: rows that
+        leave less than 2 minutes empty between them are one stretch (a row stands for its whole
+        minute). Found in SQL, so only the holes come back."""
+        with self.lock:
+            first, last = self.db.execute("SELECT MIN(ts), MAX(ts) FROM minute WHERE ts >= ? AND ts < ?",
+                                          (int(start), int(end))).fetchone()
+            if first is None:
+                return []
+            holes = self.db.execute(
+                "SELECT prev, ts FROM (SELECT ts, LAG(ts) OVER (ORDER BY ts) AS prev FROM minute "
+                "WHERE ts >= ? AND ts < ?) WHERE ts - prev >= 180 ORDER BY ts", (int(start), int(end))).fetchall()
+        runs, at = [], first
+        for prev, nxt in holes:
+            runs.append((at, prev))
+            at = nxt
+        runs.append((at, last))
+        return runs
+
+    def events_until(self, until, limit=40):
+        """The journal's newest entries before `until`, newest first, shaped as recent_events."""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT ts, level, kind, title, detail, link FROM events WHERE ts < ? "
+                "ORDER BY ts DESC, id DESC LIMIT ?", (float(until), int(limit))).fetchall()
+        return [{"ts": r[0], "level": r[1], "kind": r[2], "title": r[3], "detail": r[4], "link": r[5]}
+                for r in rows]
+
 
 def open_store(path):
     """The store at `path`, or one in memory when that can't be had. Returns (store, problem).
@@ -349,6 +456,7 @@ class History:
 
     def __init__(self, store):
         self.store = store
+        self.extra = None        # Rewind's hook: ts -> (format, level, data) written with that minute's row
         self.lock = threading.Lock()
         self.ring = collections.deque(maxlen=RING_SAMPLES)   # (ts, values)
         self._minute = None      # start of the minute being gathered
@@ -378,8 +486,18 @@ class History:
                 if v is not None and (maxes[k] is None or v > maxes[k]):
                     maxes[k] = v
         if flush:
-            self.store.write_minute(*flush)
+            self.store.write_minute(*flush, moment=self._extra(flush[0]))
         return flush is not None
+
+    def _extra(self, ts):
+        """Rewind's moment for the minute `ts`. A failure costs the moment, never the minute row."""
+        if self.extra is None:
+            return None
+        try:
+            return self.extra(ts)
+        except Exception as exc:  # noqa: BLE001
+            log_once("moment-build", "a moment for Rewind can't be made (%s: %s)" % (type(exc).__name__, exc))
+            return None
 
     def _take(self):
         """The gathered minute as a row (ts, n, averages, maxima); clears the gatherer."""
@@ -403,7 +521,7 @@ class History:
         with self.lock:
             row = self._take()
         if row:
-            self.store.write_minute(*row)
+            self.store.write_minute(*row, moment=self._extra(row[0]))
 
     @staticmethod
     def _saved(read):

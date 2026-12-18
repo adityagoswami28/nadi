@@ -133,3 +133,6 @@
   height: 2.5px; border-radius: 0; background: linear-gradient(to right, var(--c) 0 4px, transparent 4px 7.5px, var(--c) 7.5px 11.5px, transparent 11.5px 15px);
 }
 .chart-table-outlook { border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--ink); }
+
+/* a minute of the past keeps no record: the tile says "Not kept" in words, as tall as a figure */
+.tile-record.is-unkept .tile-value { font-size: 22px; line-height: 34px; letter-spacing: 0; color: var(--ink-2); }

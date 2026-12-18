@@ -137,7 +137,8 @@ def restart_count(props):
 
 def service_from_props(spec, props):
     """One entry of the API's `services` list from a unit's properties. `stopped_by` and `can`
-    are filled in by the caller, which knows what was stopped through Nadi and what it may do."""
+    are filled in by the caller, which knows what was stopped through Nadi and what it may do;
+    `found`, `first_seen` and `new` by discover.py for a found one, `open` by links.py."""
     state = props.get("ActiveState") if props else None
     if props and props.get("LoadState") == "not-found":
         state = "missing"
@@ -155,9 +156,9 @@ def service_from_props(spec, props):
         if mem is not None and mem >= 2 ** 63:
             mem = None
     return {"key": spec["key"], "label": spec["label"], "what": spec.get("what", ""),
-            "scope": spec["scope"], "state": state, "ok": ok, "since": since, "mem": mem,
+            "scope": spec["scope"], "unit": spec.get("unit"), "state": state, "ok": ok, "since": since, "mem": mem,
             "auto_restart": auto_restart(props), "restarts": restart_count(props),
-            "stopped_by": None, "can": []}
+            "stopped_by": None, "can": [], "found": False, "first_seen": None, "new": False, "open": None}
 
 
 def job_from_props(spec, timer, service, known=None):
@@ -198,9 +199,10 @@ def parse_failed(text):
     return out
 
 
-def failed_units():
-    """Names of failed units, system and user. None if systemctl didn't answer at all."""
-    names = []
+def failed_units_by_scope():
+    """{"system": [names], "user": [names]} of failed units. None if systemctl didn't answer at
+    all; a manager that did not answer gives an empty list."""
+    out = {"system": [], "user": []}
     answered = False
     for user in (False, True):
         argv = ["systemctl"] + (["--user"] if user else []) + [
@@ -209,10 +211,27 @@ def failed_units():
         if res is None or res[0] != 0:
             continue
         answered = True
+        names = out["user" if user else "system"]
         for name in parse_failed(res[1]):
             if name not in names:
                 names.append(name)
-    return names if answered else None
+    return out if answered else None
+
+
+def failed_units():
+    """Names of failed units, system and user. None if systemctl didn't answer at all."""
+    return merge_failed(failed_units_by_scope())
+
+
+def merge_failed(by_scope):
+    """The names of failed_units_by_scope(), system first, each once. None stays None."""
+    if by_scope is None:
+        return None
+    names = []
+    for name in by_scope["system"] + by_scope["user"]:
+        if name not in names:
+            names.append(name)
+    return names
 
 
 # ---------------------------------------------------------------- HTTP probe

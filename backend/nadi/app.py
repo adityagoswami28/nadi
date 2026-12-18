@@ -15,7 +15,7 @@ import os
 import threading
 import time
 
-from . import VERSION, actions, alerts, collect, config, demos, events, forecast, rules, slow, uptime
+from . import VERSION, actions, alerts, collect, config, containers, demos, discover, events, forecast, links, logs, machine, rewind, rules, slow, uptime
 from .store import History, SERIES
 from .util import safe
 
@@ -42,6 +42,14 @@ def _share_view(spec, ok, detail):
     return {"key": spec["key"], "label": spec["label"], "what": spec["what"], "ok": ok, "detail": detail,
             "user": spec["user"], "share": spec["share"], "host": spec["host"], "address": spec["address"],
             "links": config.share_links(spec)}
+
+
+def _probe_view(spec, state, ok, since):
+    """One probe as the snapshot shows it."""
+    return {"key": spec["key"], "label": spec["label"], "what": spec.get("what", ""), "scope": "probe",
+            "unit": None, "state": state, "ok": ok, "since": since, "mem": None,
+            "auto_restart": None, "restarts": None, "stopped_by": None, "can": [],
+            "found": False, "first_seen": None, "new": False, "open": None}
 
 
 def _finite(obj):
@@ -130,6 +138,7 @@ class App:
         self.lock = threading.Lock()
         self.hub = Hub()
         self.history = History(store)
+        self.rewind = rewind.Rewind(store, watch.get("rewind"), self.history)    # off without [rewind]
 
         self.cpu = collect.CpuCollector(root)
         self.temps = collect.TempsCollector(root, safe("core_kinds", self.cpu.core_kinds, {}))
@@ -159,7 +168,21 @@ class App:
                                  port=settings.port, on_event=self.reload_events,
                                  watched=[s["unit"] for s in watch["services"] if s["scope"] == "user"],
                                  services=watch["services"])
+        # 1.5: the services Nadi finds by itself ([discover]) and the Open links ([open], `open = …`).
+        self.discover = discover.Discover(watch.get("discover"), watch, store, root)
+        self.links = links.Links(watch, own_port=settings.port)
         self._services_lock = threading.Lock()      # one services check at a time (_task_services)
+        # Docker's containers, from the root helper's file (`[containers]`; off without it). Its
+        # Restart shares the demos' lock: one press at a time, for every button.
+        self.containers = containers.Containers(
+            watch.get("containers"), actions.is_on(watch.get("actions")), root, store,
+            on_event=self.reload_events, acting=self.demos._acting,
+            open_for=lambda port: links.link_for_port(self.links.state, port))
+        # Run now, Install updates and Restart the server (machine.py). They share the service
+        # buttons' lock: one press at a time, for every button.
+        self.machine = machine.Machine(watch, store, root, on_event=self.reload_events, acting=self.demos._acting,
+                                       on_upgraded=self._recount_updates)
+        self._jobs_lock = threading.Lock()          # one jobs check at a time (_task_jobs)
         self.events = []
         self.slow_ready = threading.Event()
         self.started_mono = time.monotonic()
@@ -183,18 +206,18 @@ class App:
         }
         # What the workers found (replaced whole, under the lock).
         self.slow = {
-            "services": [slow.service_from_props(s, None) if s["scope"] != "probe" else
-                         {"key": s["key"], "label": s["label"], "what": s.get("what", ""), "scope": "probe",
-                          "state": None, "ok": None, "since": None, "mem": None,
-                          "auto_restart": None, "restarts": None, "stopped_by": None, "can": []}
-                         for s in watch["services"]],
-            "doors": [{"key": d["key"], "label": d["label"], "what": d.get("what", ""), "ok": None, "detail": None}
+            "services": self._with_open([slow.service_from_props(s, None) if s["scope"] != "probe" else
+                                         _probe_view(s, None, None, None) for s in watch["services"]]),
+            "doors": [{"key": d["key"], "label": d["label"], "what": d.get("what", ""), "ok": None, "detail": None,
+                       "open": self.links.for_door(d)}
                       for d in watch["doors"]],
             "shares": [_share_view(s, None, None) for s in watch["shares"]],
             "jobs": [{"key": j["key"], "label": j["label"], "what": j.get("what", ""), "scope": j["scope"],
-                      "last_ts": None, "last_ok": None, "next_ts": None, "running": False}
+                      "last_ts": None, "last_ok": None, "next_ts": None, "running": False,
+                      "running_since": None, "started_by": None, "can_run": False}
                      for j in watch["jobs"]],
             "failed_units": None,      # not asked yet
+            "failed_own": [],          # failed user units whose file is the user's own (discover.py own_file)
             "wifi": None, "ping": dict(_NULL_PING), "tailscale": None,
             "folders": {"ts": None, "base": self._folders_base(), "items": []},
             "updates": {"pending": None, "security": None, "reboot_required": None, "last_run_ts": None},
@@ -250,6 +273,12 @@ class App:
             Task("doors", 30, self._task_doors),
             Task("jobs", 60, self._task_jobs),
         ]
+        if self.discover.on:        # before the services, so the first services check lists what it found
+            quick.insert(2, Task("discover", discover.LOOK_S, self._task_discover))
+        if self.links.serve_on:     # after the services: the links are traced to them
+            quick.append(Task("open", links.LOOK_S, self._task_open))
+        if self.machine.on:
+            quick.append(Task("machine", 30, self.machine.look))
         heavy = [
             Task("updates", 3600, self._task_updates, first_after=20),
             Task("folders", max(300, int(folders.get("every_s", 3600))), self._task_folders,
@@ -337,7 +366,7 @@ class App:
             self.sec.update(new)
             view = self._assemble()
 
-        verdict, issues = rules.evaluate(view, self.rule_state, now, self.max_age_h, self.marks)
+        verdict, issues = rules.evaluate(self._judged(view), self.rule_state, now, self.max_age_h, self.marks)
         if self.agent.enabled:
             # an issue that has an agent thread says so; a thread whose issue is over is forgotten
             for shown in verdict["issues"]:
@@ -364,6 +393,7 @@ class App:
             self.sec["verdict"] = verdict
         self.last_tick = now
 
+        safe("rewind", lambda: self.rewind.add(now, view, verdict))      # before the history: it writes the moment
         if safe("history", lambda: self.history.add(now, self._history_values(view)), False):
             safe("minute", lambda: self._each_minute(now))
 
@@ -373,6 +403,7 @@ class App:
             self.hub.publish("tick", dumps({k: view[k] for k in TICK_KEYS}))
             if full:
                 view.pop("failed_units", None)
+                view.pop("failed_own", None)
                 self.hub.publish("snapshot", dumps(view))
 
     def reload_events(self):
@@ -384,7 +415,7 @@ class App:
     def _each_minute(self, now):
         self.store.set("last_seen", now)
         if int(now // 60) % 60 == 0:
-            self.store.prune(now)
+            self.store.prune(now, self.rewind.prune_before(now))
 
     def _net_files(self):
         """The file-only parts of `net`: which interface, its address, totals, link quality."""
@@ -427,7 +458,7 @@ class App:
             wifi = {"ssid": iw.get("ssid"), "band": iw.get("band"), "freq_mhz": iw.get("freq_mhz"),
                     "signal_dbm": signal, "quality_pct": files["quality_pct"],
                     "rx_mbps": iw.get("rx_mbps"), "tx_mbps": iw.get("tx_mbps")}
-        return {
+        snap = {
             "ts": sec["ts"],
             "version": VERSION,
             "host": host,
@@ -449,9 +480,11 @@ class App:
                 "tailscale": slw["tailscale"] or {"state": None, "ip": None, "name": None, "peers": []},
             },
             "services": slw["services"],
+            "discover": self.discover.view(),
             "doors": slw["doors"],
             "shares": slw["shares"],
             "jobs": slw["jobs"],
+            "machine": self.machine.view(),
             "updates": slw["updates"],
             "procs": sec["procs"],
             "events": self.events,
@@ -459,15 +492,43 @@ class App:
             "uptime": slw["uptime"],
             "thresholds": self.marks,
             "actions": {"agent": self.agent.enabled, "demos": self.demos.enabled,
-                        "services": bool(self.demos.buttons)},
+                        "services": bool(self.demos.buttons), "containers": self.containers.can_restart,
+                        "jobs": self.machine.jobs_on, "machine": self.machine.on},
             "demos": self.demos.view(),
+            "containers": self.containers.view(),
+            "rewind": self.rewind.state(),
             "failed_units": slw["failed_units"],
+            "failed_own": slw["failed_own"],
         }
+        return logs.mark(snap, self.watch)          # `logs` on services and jobs, `actions.logs`
+
+    @staticmethod
+    def _judged(view):
+        """The snapshot as the rules see it: without the services Nadi found by itself. A found
+        service is never judged, so it raises no issue (nor a `unit.<name>` one), no journal entry
+        and no alert (API.md "Services Nadi found by itself").
+
+        Nor does a failed user unit whose file lies in the user's own folders (`failed_own`, only
+        with `[discover]`) and that no `[[services]]` entry names: a unit started by hand, never
+        enabled, that crashed has dropped out of the found list, or never got into it, and is
+        still one of the user's own experiments."""
+        found = [s for s in view["services"] if s.get("found")]
+        named = {s.get("unit") for s in view["services"] if not s.get("found") and s.get("scope") == "user"}
+        own = {u for u in view.get("failed_own") or () if u not in named}
+        if not found and not own:
+            return view
+        units = {s["unit"] for s in found} | own
+        judged = dict(view)
+        judged["services"] = [s for s in view["services"] if not s.get("found")]
+        if view.get("failed_units") is not None:
+            judged["failed_units"] = [u for u in view["failed_units"] if u not in units]
+        return judged
 
     def snapshot(self):
         with self.lock:
             snap = self._assemble()
         snap.pop("failed_units", None)
+        snap.pop("failed_own", None)
         return snap
 
     def snapshot_json(self):
@@ -574,8 +635,12 @@ class App:
         if status in (200, 409, 502):
             safe("services", self._task_services)
         if status == 200:
-            body["service"] = next((s for s in self.slow["services"] if s["key"] == key), None)
+            body["service"] = next((s for s in self.snapshot()["services"] if s["key"] == key), None)
         return status, body
+
+    def act_container(self, name, do, who):
+        """A press on a container's Restart: (http_status, body), as in API.md "Containers"."""
+        return self.containers.act(name, do, who)
 
     def _task_services(self):
         # Also called after a press (act_service). One at a time, so that a check which began
@@ -588,8 +653,11 @@ class App:
         props = {}
         gave_up = {}
         look = self.demos.begin_look() if self.demos.on else 0
+        listed = list(self.discover.items)      # the found units ride along in the user call
         for scope in ("system", "user"):
             units = [s["unit"] for s in specs if s["scope"] == scope]
+            if scope == "user":
+                units += [item["unit"] for item in listed if item["unit"] not in units]
             props[scope] = slow.systemctl_show(units, user=(scope == "user"))
             gave_up[scope] = self._missed("services." + scope, bool(units) and props[scope] is None)
         before = {s["key"]: s for s in self.slow["services"]}
@@ -611,9 +679,7 @@ class App:
                 elif seen[0] != state:
                     seen = (state, now)             # we saw it change
                 self._probe_seen[spec["key"]] = seen
-                out.append({"key": spec["key"], "label": spec["label"], "what": spec.get("what", ""),
-                            "scope": "probe", "state": state, "ok": ok, "since": seen[1], "mem": None,
-                            "auto_restart": None, "restarts": None, "stopped_by": None, "can": []})
+                out.append(_probe_view(spec, state, ok, seen[1]))
             elif props[spec["scope"]] is None:
                 # systemctl did not answer: keep what we knew, but not for long.
                 out.append(slow.service_from_props(spec, None) if gave_up[spec["scope"]]
@@ -632,8 +698,45 @@ class App:
                 elif self._doubt("service." + spec["key"], entry["ok"], was["ok"]):
                     entry, again = was, True
                 out.append(entry)
-        self._put("services", out)
+        for item in listed:
+            # A found service is shown as it is, never judged: no second look, no buttons.
+            if props["user"] is None:
+                out.append(before[item["key"]] if item["key"] in before and not gave_up["user"]
+                           else discover.Discover.entry(item, None, now))
+            else:
+                out.append(discover.Discover.entry(item, props["user"].get(item["unit"]), now))
+        self._put("services", self._with_open(out))
         return RECHECK_S if again else None
+
+    def _with_open(self, entries):
+        """The services with `open` filled in (links.py). Each entry is a fresh dict."""
+        return [dict(entry, open=safe("open", lambda e=entry: self.links.for_service(e))) for entry in entries]
+
+    def _traced(self):
+        """{(scope, unit): key} of every watched and found unit, to trace a process to its service."""
+        traced = {(s["scope"], s["unit"]): s["key"] for s in self.watch["services"] if s["scope"] != "probe"}
+        for unit_key, key in self.discover.traced().items():
+            traced.setdefault(unit_key, key)
+        return traced
+
+    def _task_discover(self):
+        """Every 5 minutes: which services of the user's own nobody named (discover.py)."""
+        self.discover.look()
+        self.procs.watched = self._traced()      # programs in a found service are named by it too
+
+    def _task_open(self):
+        """Every 5 minutes: what Tailscale Serve publishes, and whose page each one is (links.py)."""
+        if not self.links.serve_on:
+            return
+        ports = links.read_serve(self.links.own_port)
+        owners = {}
+        if ports:
+            sockets = collect.read_listen_sockets(self.root)
+            owners = safe("open-owners", lambda: collect.port_services(
+                self.root, sockets, set(ports), os.getuid(), self._traced()), {}) or {}
+        with self._services_lock:               # never over a newer services check
+            self.links.refresh(ports, owners)
+            self._put("services", self._with_open(self.slow["services"]))
 
     def _task_doors(self):
         # One read of the kernel's listening sockets serves the doors, the shares and the demos.
@@ -641,6 +744,8 @@ class App:
         listeners = None if sockets is None else {port for port, _uid, _inode in sockets}
         if self.demos.enabled:
             safe("demos", lambda: self.demos.refresh(sockets))
+        if self.containers.enabled:
+            safe("containers", self.containers.refresh)
         before = {d["key"]: d for d in self.slow["doors"]}
         with self.lock:
             tailscale = self.slow["tailscale"]
@@ -686,7 +791,7 @@ class App:
                     else:
                         ok, detail = before[spec["key"]]["ok"], before[spec["key"]]["detail"]
             out.append({"key": spec["key"], "label": spec["label"], "what": spec.get("what", ""),
-                        "ok": ok, "detail": detail})
+                        "ok": ok, "detail": detail, "open": self.links.for_door(spec)})
         self._put("doors", out)
         again = self._look_at_shares(listeners) or again
         return RECHECK_S if again else None
@@ -722,7 +827,24 @@ class App:
         self._put("shares", out)
         return again
 
+    def act_job(self, key, who):
+        """A press on Run now: (http_status, body) as in API.md "Run now". The jobs are looked at
+        again before the answer goes out, so the answer and the next snapshot say the same."""
+        status, body = self.machine.run_job(key, who, refresh=lambda: safe("jobs", self._task_jobs))
+        if status == 200:
+            body["job"] = next((j for j in self.snapshot()["jobs"] if j["key"] == key), None)
+        return status, body
+
+    def act_machine(self, do, who):
+        """A press on Install updates or Restart the server (API.md "The server card")."""
+        return self.machine.act(do, who)
+
     def _task_jobs(self):
+        # Also called after a press on Run now (act_job): one at a time.
+        with self._jobs_lock:
+            return self._look_at_jobs()
+
+    def _look_at_jobs(self):
         specs = self.watch["jobs"]
         before = {j["key"]: j for j in self.slow["jobs"]}
         out = []
@@ -740,6 +862,9 @@ class App:
                 known = self._job_known.get(s["key"])
                 job = slow.job_from_props(s, props.get(s["unit"] + ".timer"),
                                           props.get(s["unit"] + ".service"), known)
+                service = dict(props.get(s["unit"] + ".service") or {})
+                service["LastTriggerUSec"] = (props.get(s["unit"] + ".timer") or {}).get("LastTriggerUSec")
+                job.update(self.machine.job_fields(s, service, job))
                 if job["last_ok"] is not None and [job["last_ts"], job["last_ok"]] != known:
                     self._job_known[s["key"]] = [job["last_ts"], job["last_ok"]]
                     changed = True
@@ -750,13 +875,21 @@ class App:
         if changed:
             safe("save", lambda: self.store.set("jobs", self._job_known))
 
-        failed = slow.failed_units()
+        by_scope = slow.failed_units_by_scope()
+        failed = slow.merge_failed(by_scope)
         if failed is not None:
             watched = set(s["unit"] for s in self.watch["services"] if s.get("unit"))
             for s in specs:
                 watched.add(s["unit"] + ".service")
                 watched.add(s["unit"] + ".timer")
-            self._put("failed_units", [u for u in failed if u not in watched][:20])
+            # a failed user unit of the user's own, not also a failed system unit of that name
+            own = [u for u in by_scope["user"] if u not in by_scope["system"] and u not in watched
+                   and self.discover.own_file(u)] if self.discover.on else []
+            # the user's own come last, so the cut at 20 never costs a unit that is judged
+            failed = [u for u in failed if u not in watched]
+            failed = [u for u in failed if u not in own] + [u for u in failed if u in own]
+            self._put("failed_own", own)
+            self._put("failed_units", failed[:20])
 
         # Two cheap file checks that belong with the updates.
         root = self.root
@@ -771,6 +904,12 @@ class App:
                                           or root.exists("/run/reboot-required"))
             updates["last_run_ts"] = round(stamp, 1) if stamp is not None else None
             self.slow["updates"] = updates
+
+    def _recount_updates(self):
+        """After an upgrade from the server card: count the pending updates again now, on a thread
+        of its own (apt-check takes seconds), instead of at the next hourly look."""
+        threading.Thread(target=lambda: safe("updates", self._task_updates), name="nadi-updates",
+                         daemon=True).start()
 
     def _task_updates(self):
         counts = slow.apt_check()

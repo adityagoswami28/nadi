@@ -597,8 +597,8 @@ class ActionTests(ServerCase):
         self.refused(403, Tailscale_User_Login="you@example.com")
         self.assertEqual(asked, [["tailscale", "whois", "--json", "100.64.0.99"]])
         resp, raw = self.get("/api/me", headers={"Tailscale-User-Login": "you@example.com"})
-        self.assertEqual(json.loads(raw), {"can_act": False, "name": "Guest", "device": "tablet",
-                                           "why": "not-allowed"})
+        self.assertEqual(json.loads(raw), {"can_act": False, "may_read_logs": False, "name": "Guest",
+                                           "device": "tablet", "why": "not-allowed"})
 
     def test_400_a_missing_or_wrong_header(self):
         self.refused(400, drop=("X-Nadi-Action",))
@@ -613,12 +613,17 @@ class ActionTests(ServerCase):
         bodies = [b"", b"not json", b"{", b"[]", b'"service.photo-library"', b"null", b"7", b"{}",
                   b'{"issue": null}', b'{"issue": 7}', b'{"issue": ["temp.cpu"]}', b'{"issue": {"key": "temp.cpu"}}',
                   b'{"issue": ""}', b'{"key": "temp.cpu"}', b'{"issue": "temp.cpu"} trailing', b"\xff\xfe{}",
-                  b'{"issue": "' + b"x" * 129 + b'"}', b"[" * 1000]
+                  b'{"issue": "' + b"x" * 257 + b'"}', b"[" * 1000]
         for body in bodies:
             self.refused(400, body=body)
-        resp, _ = self.post(body=b'{"issue": "' + b"x" * 128 + b'"}')        # 128 characters is still fine
+        resp, _ = self.post(body=b'{"issue": "' + b"x" * 256 + b'"}')        # 256 characters is still fine
         self.assertEqual(resp.status, 200)
-        self.assertEqual(self.app.agent.asked[0][0], "x" * 128)
+        self.assertEqual(self.app.agent.asked[0][0], "x" * 256)
+        # the longest container issue: "container." and a name of 128 characters
+        key = "container." + "c" * 128
+        resp, _ = self.post(body=('{"issue": "%s"}' % key).encode())
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(self.app.agent.asked[1][0], key)
 
     def test_400_a_body_that_is_too_long_is_never_read(self):
         long = b'{"issue": "temp.cpu", "padding": "' + b"x" * 2000 + b'"}'
@@ -818,11 +823,13 @@ class ActionTests(ServerCase):
                                                  "Tailscale-User-Name": "Asha Rao"})
         self.assertEqual(resp.status, 200)
         self.assertEqual(resp.getheader("Cache-Control"), "no-store")
-        self.assertEqual(json.loads(raw), {"can_act": True, "name": "Asha", "device": None, "why": None})
+        self.assertEqual(json.loads(raw), {"can_act": True, "may_read_logs": False, "name": "Asha", "device": None,
+                                           "why": None})
         self.assertEqual(json.loads(self.get("/api/me")[1])["why"], "unknown-device")
         self.app.watch = {"actions": actions.check_settings(None)}
         self.assertEqual(json.loads(self.get("/api/me", headers={"Tailscale-User-Login": "you@example.com"})[1]),
-                         {"can_act": False, "name": None, "device": None, "why": "not-enabled"})
+                         {"can_act": False, "may_read_logs": False, "name": None, "device": None,
+                          "why": "not-enabled"})
         del self.app.watch
         self.assertEqual(json.loads(self.get("/api/me")[1])["why"], "not-enabled")
 

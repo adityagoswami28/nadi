@@ -42,7 +42,12 @@ DEFAULTS = {
     "serve": False,     # is Tailscale Serve in front (the https address)? Only then is its login header believed
     "agent": None,      # None = no agent button; else {"command", "project", "per_hour", "launcher"}
     "demos": None,      # None = no list of demos; else {"roots": [...], "never": [...]} (demos.py)
+    "logs": None,       # None = nobody reads logs from the page; else {"lines": 10 to 200}
+    "machine": None,    # None = no "Install updates" or "Restart the server"; else {"upgrade": bool, "restart": bool}
 }
+
+LOG_LINES = 80          # [actions.logs] lines, when the table does not say
+LOG_LINES_RANGE = (10, 200)
 
 PER_HOUR = 6            # threads in an hour, when the settings file does not say
 LAUNCHERS = ("auto", "systemd-run", "direct")
@@ -63,7 +68,9 @@ STATE_KEY = "agent"     # where the threads live in the store's `state` table
 SYSTEMD_RUN = ("systemd-run", "--user", "--quiet", "--collect", "--pipe", "--wait",
                "-p", "MemoryMax=768M", "-p", "RuntimeMaxSec=60", "--")
 
-_ACTION_KEYS = ("allow", "serve", "agent", "demos")
+_ACTION_KEYS = ("allow", "serve", "agent", "demos", "logs", "machine")
+_LOGS_KEYS = ("lines",)
+_MACHINE_KEYS = ("upgrade", "restart")
 _AGENT_KEYS = ("command", "project", "per_hour", "launcher")
 _LOGIN_RE = re.compile(r"^[^\s\x00-\x1f\x7f]{1,254}$")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -157,6 +164,29 @@ def check_settings(table):
 
     if "demos" in table:
         out["demos"] = demos.check_settings(table["demos"])
+
+    if "logs" in table:
+        logs = table["logs"]
+        if not isinstance(logs, dict):
+            raise ConfigError("[actions.logs] must be a table")
+        _known(logs, _LOGS_KEYS, "[actions.logs]")
+        lines = logs.get("lines", LOG_LINES)
+        low, high = LOG_LINES_RANGE
+        if isinstance(lines, bool) or not isinstance(lines, int) or not low <= lines <= high:
+            raise ConfigError("[actions.logs] lines must be a number between %d and %d, not %r" % (low, high, lines))
+        out["logs"] = {"lines": lines}
+
+    if "machine" in table:
+        machine = table["machine"]
+        if not isinstance(machine, dict):
+            raise ConfigError("[actions.machine] must be a table")
+        _known(machine, _MACHINE_KEYS, "[actions.machine]")
+        out["machine"] = {}
+        for key in _MACHINE_KEYS:
+            value = machine.get(key, False)
+            if not isinstance(value, bool):
+                raise ConfigError("[actions.machine] %s must be true or false, not %r" % (key, value))
+            out["machine"][key] = value
     return out
 
 

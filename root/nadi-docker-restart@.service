@@ -1,0 +1,48 @@
+# Restarts one Docker container for Nadi's Restart button: nadi-docker-restart@ID.service, where
+# ID is the container's full id (64 hex digits) from the helper's own file, never a name. The
+# helper restarts exactly that id when Docker still lists it (Docker's "restart", the same as
+# `docker restart`) and refuses anything else, then asks nadi-containers.service to write its
+# file again at once. See API.md "Containers".
+#
+# Installed by `./deploy.sh root-setup` to /etc/systemd/system/nadi-docker-restart@.service.
+# Nadi's account may start it only through the polkit rule root-setup writes.
+# %i, never %I: the name exactly as it was written, with nothing unescaped.
+
+[Unit]
+Description=Nadi: restart the Docker container with the id %i
+After=docker.service
+Requisite=docker.service
+RefuseManualStop=yes
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/nadi/nadi-containers.py restart %i
+ExecStopPost=-/usr/bin/systemctl kill --signal=SIGUSR1 nadi-containers.service
+TimeoutStartSec=90
+
+ProtectSystem=strict
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+MemoryMax=64M
+TasksMax=8

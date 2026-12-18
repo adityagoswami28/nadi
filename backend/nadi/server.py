@@ -25,7 +25,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import actions, brief, who
+from . import actions, brief, logs, rewind, who
 from .store import RANGES
 from .util import log, log_once
 
@@ -69,10 +69,18 @@ PING_EVERY_S = 15.0
 ACT_PATH = "/api/act/agent"
 DEMO_PATH = "/api/act/demo"
 SERVICE_PATH = "/api/act/service"
+LOGS_PATH = "/api/logs"
+CONTAINER_PATH = "/api/act/container"
+JOB_PATH = "/api/act/job"
+MACHINE_PATH = "/api/act/machine"
 ACT_BODY_MAX = 1024        # the longest body an action may have; a longer one is never read
-ACT_ISSUE_MAX = 128        # the longest issue key
+# The longest issue key: `container.` and a container's name (up to 128), or `unit.` and a
+# failed unit's name (systemd allows 255 characters). Only ever compared with the issues showing.
+ACT_ISSUE_MAX = 256
 ACT_DEMO_MAX = 40          # the longest id of a demo
 ACT_SERVICE_MAX = 64       # the longest key of a service
+ACT_CONTAINER_MAX = 128    # the longest name of a container (Docker's rule)
+ACT_JOB_MAX = 64           # the longest key of a job
 BODY_TIMEOUT_S = 6.0       # the whole body must arrive within this, however slowly it drips
 DRAIN_S = 1.0              # before a refusal, what the client already sent is read for this long at most
 
@@ -368,7 +376,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             self._send(403, b"Forbidden\n")
             return
-        if self.path not in (ACT_PATH, DEMO_PATH, SERVICE_PATH):
+        if self.path not in (ACT_PATH, DEMO_PATH, SERVICE_PATH, CONTAINER_PATH, JOB_PATH, MACHINE_PATH):
             self._not_allowed()
             return
 
@@ -393,6 +401,9 @@ class Handler(BaseHTTPRequestHandler):
             self._refuse(403, "not-allowed", {
                 DEMO_PATH: "This device may not stop or start a demo.",
                 SERVICE_PATH: "This device may not stop or start a service.",
+                CONTAINER_PATH: "This device may not restart a container.",
+                JOB_PATH: "This device may not start a job.",
+                MACHINE_PATH: "This device may not install updates or restart the server.",
             }.get(self.path, "This device may not ask an agent."), length)
             return
 
@@ -410,6 +421,10 @@ class Handler(BaseHTTPRequestHandler):
             self._act_demo(data, asker)
         elif self.path == SERVICE_PATH:
             self._act_service(data, asker)
+        elif self.path == CONTAINER_PATH:
+            self._act_container(data, asker)
+        elif self.path in (JOB_PATH, MACHINE_PATH):
+            self._act_machine(data, asker)
         else:
             self._act_agent(data, asker)
 
@@ -463,6 +478,47 @@ class Handler(BaseHTTPRequestHandler):
             status, answer = self.server.app.act_service(key, do, asker)
         except Exception as exc:                       # noqa: BLE001 - a bug must not take the server down
             log_once("service:%s" % type(exc).__name__, "a service button failed (%s: %s)"
+                     % (type(exc).__name__, exc))
+            status, answer = 502, {"ok": False, "error": "failed",
+                                   "say": "That did not work. Nadi's log on the server says why."}
+        self._json(app_dumps(answer), False, status)
+
+    def _act_container(self, data, asker):
+        """The body of `POST /api/act/container`: a container's name and the word "restart".
+        The name is only looked up in Nadi's own list from the helper's file (containers.py)."""
+        name, do = data.get("container"), data.get("do")
+        if (not isinstance(name, str) or not 0 < len(name) <= ACT_CONTAINER_MAX
+                or not isinstance(do, str) or do != "restart"):
+            self._refuse(400, "bad-request", "Nadi could not read that request.")
+            return
+        try:
+            status, answer = self.server.app.act_container(name, do, asker)
+        except Exception as exc:                       # noqa: BLE001 - a bug must not take the server down
+            log_once("container:%s" % type(exc).__name__, "a container's Restart failed (%s: %s)"
+                     % (type(exc).__name__, exc))
+            status, answer = 502, {"ok": False, "error": "failed",
+                                   "say": "That did not work. Nadi's log on the server says why."}
+        self._json(app_dumps(answer), False, status)
+
+    def _act_machine(self, data, asker):
+        """The body of `POST /api/act/job` (a job's key and the word "run") and of
+        `POST /api/act/machine` (the word "upgrade" or "restart"), API.md "Run now" and "The server
+        card". A job's key is only looked up among the keys of the settings file (machine.py)."""
+        job, do = data.get("job"), data.get("do")
+        if self.path == JOB_PATH:
+            ok = isinstance(job, str) and 0 < len(job) <= ACT_JOB_MAX and do == "run"
+        else:
+            ok = isinstance(do, str) and do in ("upgrade", "restart")
+        if not ok:
+            self._refuse(400, "bad-request", "Nadi could not read that request.")
+            return
+        try:
+            if self.path == JOB_PATH:
+                status, answer = self.server.app.act_job(job, asker)
+            else:
+                status, answer = self.server.app.act_machine("upgrade" if do == "upgrade" else "restart", asker)
+        except Exception as exc:                       # noqa: BLE001 - a bug must not take the server down
+            log_once("machine:%s" % type(exc).__name__, "a job or server button failed (%s: %s)"
                      % (type(exc).__name__, exc))
             status, answer = 502, {"ok": False, "error": "failed",
                                    "say": "That did not work. Nadi's log on the server says why."}
@@ -581,20 +637,76 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/stream":
             self._stream(head)
         elif path == "/api/me":
-            # who is asking, and may they press a button? (a button is shown only when they may)
-            self._json(app_dumps(self._who()), head)
+            # who is asking, and may they press a button or read the logs? (shown only when they may)
+            self._json(app_dumps(logs.me(self._who(), self._actions())), head)
+        elif path == LOGS_PATH:
+            self._logs(query, head)
         elif path == "/api/brief":
             if parse_qs(query, keep_blank_values=True).get("format", ["text"])[-1] == "json":
                 self._json(app_dumps(brief.as_json(app.snapshot())), head)
             else:
                 self._send(200, (brief.text(app.snapshot()).strip() + "\n").encode("utf-8"),
                            headers=[("Cache-Control", "no-store")], head=head)
+        elif path in ("/api/rewind", "/api/moment"):
+            # Rewind (rewind.py): the strip and one moment, 404 without [rewind]
+            status, body = rewind.answer(getattr(app, "rewind", None), path,
+                                         parse_qs(query, keep_blank_values=True), app.snapshot,
+                                         lambda snap: logs.mark(snap, getattr(app, "watch", None)))
+            self._json(body, head, status)
         elif path == "/sw.js":
             self._worker(head)
         elif path == "/api" or path.startswith("/api/"):
             self._json(b'{"error":"not found"}', head, 404)
         else:
             self._static(path, head)
+
+    # ---- the logs
+
+    def _logs(self, query, head):
+        """`GET /api/logs` (API.md "Logs"): the one read that needs an identity, because logs can
+        hold secrets. The checks in API.md's order, so that someone who may not read learns
+        nothing about the keys: the header X-Nadi-Action (400), `[actions.logs]` (503), who is
+        asking, exactly as for a button (403), the query (400), the key (404), and how often (429).
+        Everything else is logs.py's. Every answer has Cache-Control: no-store."""
+        def answer(status, body, headers=()):
+            data, headers = app_dumps(body), [("Cache-Control", "no-store")] + list(headers)
+            if len(data) > 1024 and accepts_gzip(self.headers.get("Accept-Encoding")):
+                data = gzip.compress(data, 5, mtime=0)
+                headers += [("Content-Encoding", "gzip"), ("Vary", "Accept-Encoding")]
+            self._send(status, data, "application/json; charset=utf-8", headers, head)
+
+        if (self.headers.get("X-Nadi-Action") or "").strip() != "1":
+            answer(*logs.refusal(400, "bad-request"))
+            return
+        actions_on = self._actions()
+        lines = logs.lines_wanted(actions_on)
+        if lines is None:
+            answer(*logs.refusal(503, "not-enabled"))
+            return
+        asker = self._who()
+        if asker.get("can_act") is not True:
+            answer(*logs.refusal(403, "not-allowed"))
+            return
+        ask = logs.parse_query(query)
+        if ask is None:
+            answer(*logs.refusal(400, "bad-request"))
+            return
+        app = self.server.app
+        src = logs.source(ask, app.snapshot(), getattr(app, "watch", None))
+        if src is None:
+            answer(*logs.refusal(404, "no-such-log"))
+            return
+        try:
+            # The limit of one a second is for each person: the login Tailscale vouched for, which a
+            # second device or another display name does not change.
+            person = getattr(asker, "login", None) or ("unverified", asker.get("name"), asker.get("device"))
+            status, body = self.server.logs.read(person, src, ask, lines)
+        except Exception as exc:                       # noqa: BLE001 - a bug must not take the server down
+            log_once("logs:%s" % type(exc).__name__, "reading a log failed (%s)" % type(exc).__name__)
+            status, body = logs.refusal(502, "failed")
+        if status == 502:
+            log_once("logs:failed", "journalctl could not be run, or refused, for the logs panel")
+        answer(status, body, [("Retry-After", "1")] if status == 429 else ())
 
     # ---- the event stream
 
@@ -778,6 +890,7 @@ class NadiServer(ThreadingHTTPServer):
         self.web_root = shared.web_root
         self.gzip_cache = shared.gzip_cache
         self.shell = shared.shell
+        self.logs = shared.logs
         self.slots = shared.slots
         self.stopping = shared.stopping
         super().__init__(address, Handler)
@@ -829,6 +942,7 @@ class Listener:
         self.web_root = settings.web
         self.gzip_cache = GzipCache()
         self.shell = Shell(settings.web)
+        self.logs = logs.Reader()          # one for every address: the limits are for all of them together
         self.slots = threading.BoundedSemaphore(MAX_HANDLERS)
         self.servers = {}
         self.waiting = list(settings.bind)

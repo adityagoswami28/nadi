@@ -1,0 +1,151 @@
+{
+ "4f2a000000000000000000000000000000000000000000000000000000000001": {
+  "Id": "4f2a000000000000000000000000000000000000000000000000000000000001",
+  "Created": "2026-12-01T08:00:00.123456789Z",
+  "Path": "/bin/sh",
+  "Args": [],
+  "State": {
+   "Status": "running",
+   "Running": true,
+   "Paused": false,
+   "Restarting": false,
+   "OOMKilled": false,
+   "Dead": false,
+   "Pid": 1234,
+   "ExitCode": 0,
+   "Error": "",
+   "StartedAt": "2026-12-13T08:22:00.5Z",
+   "FinishedAt": "0001-01-01T00:00:00Z",
+   "Health": {
+    "Status": "healthy",
+    "FailingStreak": 0,
+    "Log": []
+   }
+  },
+  "Image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "Name": "/photo-db",
+  "RestartCount": 0,
+  "Driver": "overlay2",
+  "HostConfig": {
+   "RestartPolicy": {
+    "Name": "unless-stopped",
+    "MaximumRetryCount": 0
+   },
+   "PortBindings": {}
+  },
+  "Config": {
+   "Image": "from-config"
+  },
+  "NetworkSettings": {
+   "Ports": {}
+  }
+ },
+ "9c1e000000000000000000000000000000000000000000000000000000000002": {
+  "Id": "9c1e000000000000000000000000000000000000000000000000000000000002",
+  "Created": "2026-12-01T08:00:00.123456789Z",
+  "Path": "/bin/sh",
+  "Args": [],
+  "State": {
+   "Status": "restarting",
+   "Running": false,
+   "Paused": false,
+   "Restarting": true,
+   "OOMKilled": false,
+   "Dead": false,
+   "Pid": 0,
+   "ExitCode": 0,
+   "Error": "",
+   "StartedAt": "2026-12-17T09:00:00+05:30",
+   "FinishedAt": "2026-12-17T03:30:05.25Z"
+  },
+  "Image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "Name": "/notes-search",
+  "RestartCount": 7,
+  "Driver": "overlay2",
+  "HostConfig": {
+   "RestartPolicy": {
+    "Name": "always",
+    "MaximumRetryCount": 0
+   },
+   "PortBindings": {}
+  },
+  "Config": {
+   "Image": "from-config"
+  },
+  "NetworkSettings": {
+   "Ports": {}
+  }
+ },
+ "b7d3000000000000000000000000000000000000000000000000000000000003": {
+  "Id": "b7d3000000000000000000000000000000000000000000000000000000000003",
+  "Created": "2026-12-01T08:00:00.123456789Z",
+  "Path": "/bin/sh",
+  "Args": [],
+  "State": {
+   "Status": "exited",
+   "Running": false,
+   "Paused": false,
+   "Restarting": false,
+   "OOMKilled": false,
+   "Dead": false,
+   "Pid": 0,
+   "ExitCode": 0,
+   "Error": "",
+   "StartedAt": "2026-12-17T01:00:00Z",
+   "FinishedAt": "2026-12-17T02:00:00.999999999Z"
+  },
+  "Image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "Name": "/home-automation",
+  "RestartCount": 0,
+  "Driver": "overlay2",
+  "HostConfig": {
+   "RestartPolicy": {
+    "Name": "",
+    "MaximumRetryCount": 0
+   },
+   "PortBindings": {}
+  },
+  "Config": {
+   "Image": "from-config"
+  },
+  "NetworkSettings": {
+   "Ports": {}
+  }
+ },
+ "e05f000000000000000000000000000000000000000000000000000000000004": {
+  "Id": "e05f000000000000000000000000000000000000000000000000000000000004",
+  "Created": "2026-12-01T08:00:00.123456789Z",
+  "Path": "/bin/sh",
+  "Args": [],
+  "State": {
+   "Status": "running",
+   "Running": true,
+   "Paused": false,
+   "Restarting": false,
+   "OOMKilled": false,
+   "Dead": false,
+   "Pid": 1234,
+   "ExitCode": 0,
+   "Error": "",
+   "StartedAt": "2026-12-17T01:00:00Z",
+   "FinishedAt": "0001-01-01T00:00:00Z"
+  },
+  "Image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "Name": "/bad name; rm -rf",
+  "RestartCount": 0,
+  "Driver": "overlay2",
+  "HostConfig": {
+   "RestartPolicy": {
+    "Name": "no",
+    "MaximumRetryCount": 0
+   },
+   "PortBindings": {}
+  },
+  "Config": {
+   "Image": "from-config"
+  },
+  "NetworkSettings": {
+   "Ports": {}
+  }
+ }
+}

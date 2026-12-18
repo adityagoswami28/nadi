@@ -55,23 +55,45 @@ DEFAULT_WATCH = {
     "folders": {"base": "~", "top": 10, "every_s": 3600, "first_after_s": 60, "timeout_s": 180},
     # Where to ping to see if the internet answers. The gateway is found by itself.
     "ping": {"internet": "1.1.1.1"},
-    # The three tables below are checked by the module that uses them; see each one's check_settings.
-    # They are filled in by check_watch, so every watch dict has them.
+    # thresholds, alerts and actions are checked by the module that uses them (each one's
+    # check_settings); discover, open, containers and rewind here. All are filled in by
+    # default_watch and check_watch, so every watch dict has them: None means off.
 }
 
 _TABLES = ("server", "services", "doors", "shares", "jobs", "folders", "ping", "thresholds", "alerts",
-           "actions", "deploy")
+           "actions", "discover", "open", "containers", "rewind", "deploy")
 _SERVER_KEYS = ("name", "bind", "port", "hosts")
-_SERVICE_KEYS = ("key", "label", "what", "scope", "unit", "url", "expect", "buttons")
+_SERVICE_KEYS = ("key", "label", "what", "scope", "unit", "url", "expect", "buttons", "open")
 _BUTTONS = ("start", "stop", "restart")
-_DOOR_KEYS = ("key", "label", "what", "check", "port")
+_DOOR_KEYS = ("key", "label", "what", "check", "port", "open")
 _SHARE_KEYS = ("key", "label", "what", "share", "host", "address", "user", "path", "port")
-_JOB_KEYS = ("key", "label", "what", "unit", "scope", "max_age_h")
+_JOB_KEYS = ("key", "label", "what", "unit", "scope", "max_age_h", "run")
 _FOLDER_KEYS = ("base", "top", "every_s", "first_after_s", "timeout_s")
 _PING_KEYS = ("internet",)
+_DISCOVER_KEYS = ("never",)
+_OPEN_KEYS = ("serve",)
+_CONTAINER_KEYS = ("restart", "what")
+_REWIND_KEYS = ("keep_days",)
+
+# A service Nadi found by itself (`[discover]`) gets the key "auto." + its unit's name, tidied.
+# A key in the settings file may never start that way, so the two can never be the same.
+FOUND_PREFIX = "auto."
+DISCOVER_NEVER_MAX = 64
+REWIND_DAYS = 7                 # [rewind] keep_days when the table does not say
+REWIND_DAYS_MAX = 30
+# Docker's own rule for a container's name. A name is all a restart request carries.
+CONTAINER_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}")
+CONTAINER_WHAT_MAX = 200
+# An `open` address: the page puts it in a link. http or https, a host, and only characters an
+# address is made of: no login, no spaces, no quotes, nothing that could be script or markup.
+OPEN_MAX = 512
+_OPEN_RE = re.compile(r"https?://(?:[A-Za-z0-9](?:[A-Za-z0-9.\-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]{2,45}\])"
+                      r"(?::[0-9]{1,5})?(?:[/?#][A-Za-z0-9._~%:@/+?=&#!$,;*\-]*)?")
 
 _KEY_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}\Z")        # \Z: a plain $ would let a line end through
-_UNIT_RE = re.compile(r"^[A-Za-z0-9@_.:\-]{1,128}$")
+# A unit's name as systemd writes it, escapes (`\x2d`) included. Never one that could be read as an
+# option (a leading -) or as a pattern (* ? [ ]), and no line end (\Z, not $).
+_UNIT_RE = re.compile(r"^(?!-)[A-Za-z0-9@_.:\\\-]{1,128}\Z")
 _HOST_RE = re.compile(r"^[a-z0-9_.:\-]{1,253}$")
 
 # A share's name, host and user end up in a link that a device opens, so only characters that
@@ -219,6 +241,8 @@ def default_watch():
     watch["thresholds"] = rules.check_thresholds(None)
     watch["alerts"] = alerts.check_settings(None)
     watch["actions"] = actions.check_settings(None)
+    for name in ("discover", "open", "containers", "rewind"):
+        watch[name] = None              # off without its table
     return watch
 
 
@@ -323,6 +347,9 @@ def _entries(raw, name, allowed):
             raise ConfigError("%s: this key is used twice" % where)
         seen.add(key)
         _known_keys(item, allowed, where)
+        if name == "services" and key.lower().startswith(FOUND_PREFIX):
+            raise ConfigError('%s: a key may not start with "%s". Nadi gives that to the services it finds by '
+                              "itself ([discover]), so the two can never be mixed up" % (where, FOUND_PREFIX))
         _text(item, "label", where, required=True)
         _text(item, "what", where)
         yield where, dict(item)
@@ -400,6 +427,102 @@ def share_links(spec):
             "phone": "smb://%s%s" % (spec["address"] or spec["host"], port)}
 
 
+def check_open(value, where):
+    """`open` of a `[[services]]` or `[[doors]]` entry: the address of its page, as the page will link it.
+
+    The message never repeats a refused value: someone may have tried a login in it.
+    """
+    ok = isinstance(value, str) and len(value) <= OPEN_MAX and _OPEN_RE.fullmatch(value) is not None
+    if ok:
+        try:
+            port = urllib.parse.urlsplit(value).port        # ValueError past 65535
+            ok = port is None or port >= 1
+        except ValueError:
+            ok = False
+    if not ok:
+        raise ConfigError('%s: open must be the address of its page, http:// or https://, without a login or '
+                          'spaces, like "https://homelab.example.ts.net:8443/"' % where)
+    return value
+
+
+def _bool(table, key, where, default=False):
+    value = table.get(key, default)
+    if not isinstance(value, bool):
+        raise ConfigError("%s %s must be true or false, not %r" % (where, key, value))
+    return value
+
+
+def _table(raw, name):
+    table = raw[name]
+    if not isinstance(table, dict):
+        raise ConfigError("[%s] must be a table" % name)
+    return table
+
+
+def check_discover(raw):
+    """`[discover]` -> None (off) or {"never": [unit names]}."""
+    if "discover" not in raw:
+        return None
+    table = _table(raw, "discover")
+    _known_keys(table, _DISCOVER_KEYS, "[discover]")
+    never = table.get("never", [])
+    if not isinstance(never, list) or len(never) > DISCOVER_NEVER_MAX:
+        raise ConfigError('[discover] never must be a list of at most %d unit names, like ["xdg-user-dirs.service"]'
+                          % DISCOVER_NEVER_MAX)
+    out = []
+    for name in never:
+        if not demos.unit_ok(name):
+            raise ConfigError("[discover] never has %r, which is not a unit name Nadi can use. Write the whole name "
+                              'with plain letters, digits and : _ . @ - , like "xdg-user-dirs.service"' % (name,))
+        if name not in out:
+            out.append(name)
+    return {"never": out}
+
+
+def check_open_table(raw):
+    """`[open]` -> None (off) or {"serve": bool}. The table on its own means serve = true."""
+    if "open" not in raw:
+        return None
+    table = _table(raw, "open")
+    _known_keys(table, _OPEN_KEYS, "[open]")
+    return {"serve": _bool(table, "serve", "[open]", default=True)}
+
+
+def check_containers(raw):
+    """`[containers]` -> None (off) or {"restart": bool, "what": {container name: one line}}."""
+    if "containers" not in raw:
+        return None
+    table = _table(raw, "containers")
+    _known_keys(table, _CONTAINER_KEYS, "[containers]")
+    what = table.get("what", {})
+    if not isinstance(what, dict):
+        raise ConfigError('[containers] what must be a table of container names and lines, '
+                          'like { photo-db = "The photo library\'s database" }')
+    lines = {}
+    for name, line in what.items():
+        if not CONTAINER_NAME_RE.fullmatch(name):
+            raise ConfigError("[containers] what has %r, which is not a container's name (letters, digits and "
+                              "_ . -, starting with a letter or digit)" % (name,))
+        if not isinstance(line, str) or not line.strip() or len(line) > CONTAINER_WHAT_MAX:
+            raise ConfigError("[containers] what: the line for %s must be text in quotes, at most %d characters"
+                              % (name, CONTAINER_WHAT_MAX))
+        lines[name] = " ".join(line.split())
+    return {"restart": _bool(table, "restart", "[containers]"), "what": lines}
+
+
+def check_rewind(raw):
+    """`[rewind]` -> None (off) or {"keep_days": 1 to 30}."""
+    if "rewind" not in raw:
+        return None
+    table = _table(raw, "rewind")
+    _known_keys(table, _REWIND_KEYS, "[rewind]")
+    days = table.get("keep_days", REWIND_DAYS)
+    if not _is_int(days) or not 1 <= days <= REWIND_DAYS_MAX:
+        raise ConfigError("[rewind] keep_days must be a whole number of days between 1 and %d, not %r"
+                          % (REWIND_DAYS_MAX, days))
+    return {"keep_days": days}
+
+
 def check_watch(raw):
     """The watch lists of a settings file (already parsed), checked. What the file leaves out
     takes its default. Raises ConfigError on the first thing that is wrong."""
@@ -428,6 +551,8 @@ def check_watch(raw):
                 raise ConfigError('%s: scope must be "user", "system" or "probe", not %r' % (where, scope))
             if "buttons" in item:
                 _check_buttons(item, where)
+            if "open" in item:
+                check_open(item["open"], where)
             watch["services"].append(item)
 
     if "doors" in raw:
@@ -443,6 +568,8 @@ def check_watch(raw):
                     raise ConfigError('%s: port is only for check = "port"' % where)
             else:
                 raise ConfigError('%s: check must be "port", "tailscale" or "lan", not %r' % (where, check))
+            if "open" in item:
+                check_open(item["open"], where)
             watch["doors"].append(item)
 
     if "shares" in raw:
@@ -458,6 +585,8 @@ def check_watch(raw):
                 raise ConfigError('%s: scope must be "user" or "system", not %r' % (where, item.get("scope")))
             if "max_age_h" in item and not (_is_number(item["max_age_h"]) and item["max_age_h"] > 0):
                 raise ConfigError("%s: max_age_h must be a number of hours above 0" % where)
+            if "run" in item and not isinstance(item["run"], bool):
+                raise ConfigError("%s: run must be true or false, not %r" % (where, item["run"]))
             watch["jobs"].append(item)
 
     if "folders" in raw:
@@ -492,4 +621,9 @@ def check_watch(raw):
     watch["thresholds"] = rules.check_thresholds(raw.get("thresholds"))
     watch["alerts"] = alerts.check_settings(raw.get("alerts"))
     watch["actions"] = actions.check_settings(raw.get("actions"))
+    # The tables of 1.5. Each one is off (None) without its table.
+    watch["discover"] = check_discover(raw)
+    watch["open"] = check_open_table(raw)
+    watch["containers"] = check_containers(raw)
+    watch["rewind"] = check_rewind(raw)
     return watch

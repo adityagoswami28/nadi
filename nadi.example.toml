@@ -49,6 +49,10 @@ hosts = ["homelab", "homelab.example.ts.net"]
 #          "probe"   an HTTP health address to ask     -> needs url, may have expect
 #   buttons  only for scope "user", and only with [actions] below: what may be done to it
 #            from the page, any of ["start", "stop", "restart"]. Leave it out for none.
+#   open     optional: the address of the service's own page. The page gets an "Open" link.
+#            http:// or https://, never with a login in it. [open] below can find most of
+#            these by itself; write one here for a page it cannot find.
+# A key may not start with "auto.": Nadi gives that to the services it finds by itself.
 # No [[services]] at all: Nadi watches none.
 
 [[services]]
@@ -64,6 +68,7 @@ label = "Photo library"
 what  = "The family photos"
 scope = "user"
 unit  = "photo-library.service"
+open  = "http://100.64.0.10:8420/"
 
 [[services]]
 key   = "notes-sync"
@@ -117,6 +122,7 @@ unit  = "unattended-upgrades.service"
 #   check  "port"       something is listening on that TCP port  -> needs port
 #          "tailscale"  the server is connected to your tailnet
 #          "lan"        the server has a home network address and the router answers
+#   open   optional: the address of the door's own page, such as a web console
 # No [[doors]] at all: Nadi watches SSH on port 22. To watch none, write: doors = []
 
 [[doors]]
@@ -132,6 +138,7 @@ label = "Cockpit"
 what  = "Web console with a terminal"
 check = "port"
 port  = 9090
+open  = "https://homelab.example.ts.net:9090"
 
 [[doors]]
 key   = "tailscale"
@@ -174,6 +181,8 @@ check = "lan"
 # "backup" means backup.timer and backup.service.
 #   scope      "system" or "user"
 #   max_age_h  optional: complain when the last run is older than this many hours
+#   run        optional: true puts "Run now" in the job's note, for the people in
+#              [actions] allow. A "system" job also needs `./deploy.sh root-setup`.
 # No [[jobs]] at all: Nadi watches none.
 
 [[jobs]]
@@ -278,6 +287,46 @@ disk_days      = 14             # watch when the main disk is on course to fill 
 # [actions.demos]
 # roots = ["~/projects"]                                # 1 to 8 folders; not your home folder itself
 # never = ["wiki.service"]                              # units that are never listed
+
+# ---------------------------------------------------------------- new in 1.5
+#
+# Each table below switches one thing on. Leave a table out and that thing is off.
+#
+# What is running lists the services of your own user that are not named above, marked
+# "new" for a week. They get no buttons and no alerts until you name them above.
+#
+# [discover]
+# never = ["xdg-user-dirs.service"]                     # units that are never listed
+#
+# An "Open" link for every page Tailscale Serve publishes on this server.
+#
+# [open]
+# serve = true
+#
+# "See the logs" in the note of a service or a job, for the people in [actions] allow.
+# Logs can hold secrets, so nobody else gets them.
+#
+# [actions.logs]
+# lines = 80                                            # how many lines the panel shows
+#
+# The Docker containers, with their memory and restarts. Needs `./deploy.sh root-setup`,
+# because only root may ask Docker. restart puts a Restart button in a container's note.
+#
+# [containers]
+# restart = true
+# what    = { photo-db = "The photo library's database" }
+#
+# "Install updates" and "Restart the server" on the server card, for the people in
+# [actions] allow. Both need `./deploy.sh root-setup`.
+#
+# [actions.machine]
+# upgrade = true                                        # apt-get upgrade, never a dist-upgrade
+# restart = true                                        # only offered when the server comes back by itself
+#
+# Rewind: drag the page back in time to see the server as it was.
+#
+# [rewind]
+# keep_days = 7                                         # 1 to 30
 
 # ---------------------------------------------------------------- deploy
 #

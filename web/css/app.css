@@ -424,7 +424,6 @@ a.issue:active { transform: scale(.985); }
 
 /* ------------------------------------------------------------------ vitals */
 .content { min-width: 0; }
-.vitals { margin-top: 22px; }
 .vitals-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 12px; }
 .vitals-hint { font: italic 400 14px/1.2 var(--font-serif); color: var(--ink-2); }
 .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -487,23 +486,20 @@ html:not([data-ready]) .tile { opacity: .62; }
 .spark-dot-2 { fill: var(--s2); }
 
 /* ------------------------------------------------------------------ sections */
-/* One column where the page is narrow, in the order of the page. From a tablet up the sections stand
-   in two columns, each a stack of its own (see the breakpoints at the end): what runs, the shared
-   folders and the journal on the left; the night shift, the demos and the busy programs on the
-   right; the ways in across the foot. A stack leaves no hole beside a taller neighbour, and the
-   journal, the one list that can be longer or shorter, ends its column level with the other
-   (fitJournal in sections.js). */
-.sections { display: grid; grid-template-columns: minmax(0, 1fr); }
-.sections-col { display: contents; }
-/* on one column the two stacks are dealt back into the order of the page */
+/* The sections live in four rooms (css/rooms.css, js/rooms.js). A room holds them in two stacks,
+   each a column of its own, so a short card leaves no hole beside a tall one. Where a room has one
+   column the stacks dissolve and these values deal the sections back into the order of the room. */
+#vitals { order: 1; }
 #sec-services { order: 1; }
-#sec-night { order: 2; }
-#sec-shares { order: 3; }
-#sec-demos { order: 4; }
-#sec-journal { order: 5; }
-#sec-busy { order: 6; }
-#sec-machine { order: 7; }
-#sec-doors { order: 8; }
+#sec-containers { order: 2; }
+#sec-demos { order: 3; }
+#sec-busy { order: 4; }
+#sec-night { order: 1; }
+#sec-journal { order: 2; }
+#sec-doors { order: 1; }
+#sec-shares { order: 2; }
+#sec-machine-card { order: 3; }
+#sec-machine { order: 4; }
 
 .sec { margin-top: 48px; min-width: 0; }
 /* the little picture, then the kicker with the count beside it, then the title on a line of its own,
@@ -707,7 +703,8 @@ html:not([data-ready]) .tile { opacity: .62; }
 .foot-deva { font-family: "Kohinoor Devanagari", "Devanagari Sangam MN", "Noto Sans Devanagari", sans-serif; font-size: .95em; }
 .foot-small { font-size: 12.5px; color: var(--ink-2); }
 
-html:not([data-ready]) .sections, html:not([data-ready]) .foot, html:not([data-ready]) .ring-legend { visibility: hidden; }
+html:not([data-ready]) .room .sec, html:not([data-ready]) .room-empty, html:not([data-ready]) .foot,
+html:not([data-ready]) .ring-legend { visibility: hidden; }
 html[data-conn="stale"] .lotus-wrap, html[data-conn="lost"] .lotus-wrap,
 html[data-conn="stale"] .tiles, html[data-conn="lost"] .tiles { opacity: .62; transition: opacity .6s; }
 
@@ -954,7 +951,6 @@ html[data-theme="dark"] .chart-tip { background: #252a52; }
   .verdict-meta { justify-content: flex-start; }
   .verdict-headline { margin-top: 12px; }
   .verdict-summary { margin: 14px 0 0; max-width: 34ch; font-size: 18px; }
-  .vitals { margin-top: 34px; }
   .verdict-headline { font-size: clamp(3.4rem, 7.4vw, 4.4rem); }
   .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
   .tile { min-height: 164px; padding: 16px 16px 14px; }
@@ -967,10 +963,6 @@ html[data-theme="dark"] .chart-tip { background: #252a52; }
   .hero-extra .sec-art, .hero-extra .art { width: 40px; height: 40px; }
   .hero-extra .sec-fold.is-open .sec-head { margin-bottom: 10px; }
   .hero-extra .machine-row { grid-template-columns: 104px 1fr; padding: 4.5px 0; font-size: 14px; }
-  .sections { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; align-items: start; }
-  .sections-col { display: flex; flex-direction: column; min-width: 0; }
-  #sec-doors { grid-column: 1 / -1; }
-  .doors { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .sheet { border-radius: 28px 28px 0 0; }
   .facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .thread-grid, .cores { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -980,7 +972,7 @@ html[data-theme="dark"] .chart-tip { background: #252a52; }
 @media (min-width: 1024px) {
   .layout { display: grid; grid-template-columns: minmax(340px, 392px) minmax(0, 1fr); column-gap: 56px; max-width: 1320px; align-items: start; }
   .topbar-in { padding-left: calc(var(--pad) + var(--safe-l)); padding-right: calc(24px + var(--safe-r)); }
-  .hero { display: block; position: sticky; top: 56px; text-align: center; padding: 8px 0 12px; }
+  .hero { display: block; position: sticky; top: var(--top-h, 56px); text-align: center; padding: 8px 0 12px; }
   .hero-sky { left: 50%; }
   .greeting { margin-bottom: 4px; }
   /* the lotus shrinks on a short window, so the whole column (flower and verdict) stays in view while the right side scrolls */
@@ -989,12 +981,7 @@ html[data-theme="dark"] .chart-tip { background: #252a52; }
   .verdict-meta { justify-content: center; }
   .verdict-headline { font-size: 3.5rem; margin-top: 10px; }
   .verdict-summary { margin: 12px auto 0; font-size: 17px; max-width: 31ch; }
-  .vitals { margin-top: 20px; }
-  .content .sections-col:first-child > .sec:first-child { margin-top: 44px; }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .sections { grid-template-columns: minmax(0, 1fr); }
-  .sections-col { display: contents; }
-  .doors { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .thread-grid, .cores { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
@@ -1008,13 +995,9 @@ html[data-theme="dark"] .chart-tip { background: #252a52; }
   .sheet-body { padding: 22px 32px 40px; }
   .sheet::backdrop { background: color-mix(in srgb, var(--backdrop) 55%, transparent); }
 }
-/* a desktop wide enough for two columns of sections beside the lotus; a tablet on its side is (1180 px) */
+/* a desktop wide enough for a room in two stacks beside the lotus; a tablet on its side is (1180 px) */
 @media (min-width: 1180px) {
   .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .sections { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .sections-col { display: flex; }
-  .content .sections-col > .sec:first-child { margin-top: 44px; }
-  .doors { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @media (min-width: 1280px) {
   .layout { column-gap: 72px; }

@@ -1,7 +1,8 @@
 # Nadi API contract
 
 Nadi ("pulse") is a health page for a home Linux server. It only reads, unless the settings file
-switches on one of its two actions (see "Actions" and "Demos"). The backend (`backend/`) collects readings and
+switches on one of its actions (see "Actions", "Demos", "Service buttons", "Run now", "The server card" and
+"Containers"). The backend (`backend/`) collects readings and
 serves this API plus the static page (`web/`). This file is the seam between the two: change it first, then the code.
 
 Every name and address in the examples is made up. What Nadi watches on your own server (services, ways in, jobs)
@@ -10,8 +11,10 @@ is set in a settings file: see `nadi.example.toml` and the README.
 ## Conventions
 
 - Read-only by default. Only `GET` and `HEAD`; any other method gets `405`. No request changes anything on the
-  server. The two exceptions are `POST /api/act/agent` and `POST /api/act/demo`, which exist only when the
-  settings file has an `[actions]` table (see "Actions" and "Demos").
+  server. The exceptions are the `POST /api/act/…` requests, which exist only when the settings file has an
+  `[actions]` table (see "Actions" and the sections after it).
+- Reading needs no identity, with one exception: `GET /api/logs` is answered only for the people in
+  `[actions] allow` (see "Logs"), because logs can hold secrets.
 - A request whose `Host` header is not an address or name Nadi was told to answer to gets `403`.
 - JSON, UTF-8, `snake_case`. Timestamps are Unix seconds (float). Sizes are bytes. Rates (`*_bps`) are **bytes** per
   second. Temperatures are °C. Percentages are 0 to 100 with one decimal.
@@ -33,6 +36,12 @@ is set in a settings file: see `nadi.example.toml` and the README.
 | `POST /api/act/agent` | Ask a coding agent to look into one issue (below). `405` unless actions are switched on |
 | `POST /api/act/demo` | Stop or start one demo server (below). `405` unless actions are switched on |
 | `POST /api/act/service` | Start, stop or restart one watched service (below). `405` unless actions are switched on |
+| `POST /api/act/job` | Start one scheduled job now (below, "Run now"). `405` unless actions are switched on |
+| `POST /api/act/machine` | Install updates or restart the server (below, "The server card"). `405` unless actions are switched on |
+| `POST /api/act/container` | Restart one Docker container (below, "Containers"). `405` unless actions are switched on |
+| `GET /api/logs?kind=…&key=…` | The newest lines of a service's or a job's log, for the people in `allow` only (below, "Logs") |
+| `GET /api/rewind?range=1h\|24h\|7d` | The strip of kept moments, for Rewind (below). `404` unless `[rewind]` is set |
+| `GET /api/moment?ts=…` | The server as it was at one minute, in the shape of `/api/now` (below, "Rewind"). `404` unless `[rewind]` is set |
 | `GET /sw.js` | The page's service worker, with a build mark and the list of the page's files put in front of it (below) |
 | any other `/api/…` | `404` |
 | anything else | Static files from the web folder; `/` serves `index.html` |
@@ -47,7 +56,7 @@ the battery every 10 s on battery power and every 30 s while plugged in. Everyth
 ```json
 {
   "ts": 1797222662.1,
-  "version": "1.4.0",
+  "version": "1.5.0",
   "host": {
     "name": "homelab",
     "model": "15-inch laptop",
@@ -138,11 +147,20 @@ the battery every 10 s on battery power and every 30 s while plugged in. Everyth
   },
   "services": [
     {"key": "media-server", "label": "Media server", "what": "Films and series for the living room", "scope": "user",
-     "state": "active", "ok": true, "since": 1796893300.0, "mem": 593494016, "auto_restart": true, "restarts": 0,
-     "stopped_by": null, "can": ["restart", "stop"]}
+     "unit": "media-server.service", "state": "active", "ok": true, "since": 1796893300.0, "mem": 593494016,
+     "auto_restart": true, "restarts": 0, "stopped_by": null, "can": ["restart", "stop"],
+     "found": false, "first_seen": null, "new": false,
+     "open": {"url": "https://homelab.example.ts.net:8443/", "from": "serve", "public": false}, "logs": true},
+    {"key": "auto.recipe-box", "label": "Recipe box", "what": "", "scope": "user", "unit": "recipe-box.service",
+     "state": "active", "ok": true, "since": 1797200000.0, "mem": 88000000, "auto_restart": true, "restarts": 0,
+     "stopped_by": null, "can": [], "found": true, "first_seen": 1797199700.0, "new": true, "open": null, "logs": true}
   ],
+  "discover": {"on": true, "ts": 1797222400.0, "more": 0},
   "doors": [
-    {"key": "ssh", "label": "SSH", "what": "Terminal login from a laptop or phone", "ok": true, "detail": "Listening on port 22"}
+    {"key": "ssh", "label": "SSH", "what": "Terminal login from a laptop or phone", "ok": true, "detail": "Listening on port 22",
+     "open": null},
+    {"key": "cockpit", "label": "Cockpit", "what": "Web console with a terminal", "ok": true,
+     "detail": "Listening on port 9090", "open": {"url": "https://homelab.example.ts.net:9090", "from": "settings", "public": null}}
   ],
   "shares": [
     {"key": "photo-drive", "label": "Photo drive", "what": "8 TB of photos, read-only", "ok": true, "detail": "Ready",
@@ -151,8 +169,19 @@ the battery every 10 s on battery power and every 30 s while plugged in. Everyth
   ],
   "jobs": [
     {"key": "backup", "label": "Nightly backup", "what": "Copies the apps' data to a second disk",
-     "scope": "system", "last_ts": 1797149000.0, "last_ok": true, "next_ts": 1797235256.0, "running": false}
+     "scope": "system", "last_ts": 1797149000.0, "last_ok": true, "next_ts": 1797235256.0, "running": false,
+     "running_since": null, "started_by": null, "can_run": true, "logs": true}
   ],
+  "containers": {"state": "ok", "ts": 1797222650.0, "more": 0, "items": [
+    {"name": "photo-db", "what": "The photo library's database", "image": "postgres:16", "state": "running",
+     "health": "healthy", "since": 1796893320.0, "restarts": 0, "policy": "unless-stopped", "ports": [],
+     "mem": 301989888, "ok": true, "open": null, "can": ["restart"]}
+  ]},
+  "machine": {
+    "upgrade": {"offered": true, "why_not": null, "say": null, "running": false, "since": null,
+                "last": {"ts": 1797163400.0, "result": "done", "packages": 14, "say": "14 packages were updated."}},
+    "restart": {"offered": true, "why_not": null, "say": null, "last_ts": null}
+  },
   "updates": {"pending": 0, "security": 0, "reboot_required": false, "last_run_ts": 1797163020.0},
   "procs": {
     "count": 253,
@@ -177,7 +206,8 @@ the battery every 10 s on battery power and every 30 s while plugged in. Everyth
   "thresholds": {"cpu_temp": [80, 90, 97], "ssd_temp": [70, 78, 83], "mem_available": [15, 8, 4],
                  "swap_used": [50, 80], "disk_used": [80, 90, 95], "battery_health": 70, "battery_low": 20,
                  "disk_days": 14},
-  "actions": {"agent": false, "demos": false, "services": true},
+  "actions": {"agent": false, "demos": false, "services": true, "logs": true, "jobs": true, "containers": true,
+              "machine": true},
   "demos": {"ts": 1797222650.0, "items": [
     {"id": "u-3f9a1c2b7d", "kind": "unit", "name": "Garden notes", "project": "garden-notes", "ports": [8420],
      "state": "running", "since": 1797000000.0, "mem": 212000000, "can_start": false},
@@ -185,7 +215,8 @@ the battery every 10 s on battery power and every 30 s while plugged in. Everyth
      "state": "running", "since": 1797219000.0, "mem": 96000000, "can_start": false},
     {"id": "u-7c11d0e9a2", "kind": "unit", "name": "Photo wall", "project": "photo-wall", "ports": [8090],
      "state": "stopped", "since": 1797221000.0, "mem": null, "can_start": true}
-  ]}
+  ]},
+  "rewind": {"on": true, "keep_days": 7, "since": 1796700000.0}
 }
 ```
 
@@ -199,7 +230,8 @@ Notes on fields:
   plain sentence. `issues` is sorted worst first; empty when all is well.
 - `verdict.issues[].key` says what the issue is about: `temp.cpu`, `temp.ssd`, `mem.low`, `mem.swap`, `disk.main`,
   `cpu.load`, `power.battery`, `power.health`, `net.internet`, `update.reboot`, `service.<key>`, `door.<key>`,
-  `share.<key>`, `job.<key>` (the last run failed), `job.<key>.stale` (overdue) and `unit.<name>` (some other systemd unit failed).
+  `share.<key>`, `job.<key>` (the last run failed), `job.<key>.stale` (overdue), `container.<name>` (a Docker container
+  that should run does not, or keeps restarting; see "Containers") and `unit.<name>` (some other systemd unit failed).
   The page uses the part before the first dot to link an issue to a vital or a section.
 - `verdict.issues[].since` survives a Nadi restart of 15 minutes or less.
 - `verdict.issues[].next` is one plain sentence on what happens next: whether something is already trying to mend it,
@@ -209,7 +241,8 @@ Notes on fields:
 - `verdict.issues[].thread` is `{"link": "https://…", "ts": 1797222662.1}` when a coding agent was asked to look into
   this issue while it has been showing, else `null`. The key is absent when actions are switched off.
 - An issue key maps to a row of the page: `service.<key>` to that service, `door.<key>` to that door,
-  `share.<key>` to that share, `job.<key>` and `job.<key>.stale` to that job, `update.reboot` to the updates box. The page shows the issue's note on that row too.
+  `share.<key>` to that share, `job.<key>` and `job.<key>.stale` to that job, `container.<name>` to that container,
+  `update.reboot` to the updates box. The page shows the issue's note on that row too.
 - `disk.forecast` is one more issue key (level `watch`): the outlook says the main disk is full within
   `thresholds.disk_days` days. It only shows while there is no `disk.main` issue. Once the disk is an issue itself,
   the outlook is part of that issue's `next` instead, so the disk never has two issues at once.
@@ -239,7 +272,8 @@ Notes on fields:
 - `procs.*[].service` is the `key` of the entry in `services` that the program runs in, or `null` when it runs in none
   of them. Nadi reads it from `/proc/<pid>/cgroup`. The page shows that service's `label` and `what` under the
   program's name, which tells two programs with the same name apart.
-- `services[].scope`: `user` (a systemd user unit), `system`, or `probe` (an HTTP health check). `state` is
+- `services[].scope`: `user` (a systemd user unit), `system`, or `probe` (an HTTP health check). `unit` is the
+  systemd unit's name, `null` for a probe. `state` is
   systemd's `ActiveState` (`active`, `inactive`, `failed`, `activating`…), `missing` (no such unit), `healthy`/`down`
   for probes, or `null` when it could not be asked. Probes have `mem: null`, and `since: null` until a change is seen.
 - `services[].auto_restart` says whether systemd starts the service again by itself after it went down: `true` when
@@ -253,6 +287,13 @@ Notes on fields:
   `"stop"`. It holds only words from the service's `buttons` in the settings. `[]` for a service without `buttons`, for
   Nadi itself, and while the service is starting or stopping. `actions.services` is `true` when any service has
   `buttons`. Whether this visitor may press is `can_act` of `GET /api/me`.
+- `services[].found` is `true` for a service Nadi found by itself (see "Services Nadi found by itself"), `false`
+  for one from the settings. `first_seen` is when Nadi first saw a found one, `null` for the others. `new` is `true`
+  for 7 days after `first_seen`, and never for what Nadi found on its very first look.
+- `services[].open` and `doors[].open` are the address of the thing's own page, or `null` (see "Open").
+- `services[].logs` and `jobs[].logs` say whether the thing has a log Nadi can show: `true` for a unit (`user` or
+  `system`, found or from the settings) while `[actions.logs]` is set, `false` for a probe and whenever
+  `[actions.logs]` is not set. Whether this visitor may read it is `may_read_logs` of `GET /api/me`.
 - `services[].stopped_by` is the name of the person who stopped the service with Nadi's own button (see "Demos"),
   while it is down because of that, else `null`. `ok` is still `false` and `state` is still systemd's word (`failed`
   when the program ended with an error code on being told to stop), but it is no issue: the verdict, the journal
@@ -261,6 +302,7 @@ Notes on fields:
   service has run again, so a crash after that is an issue as always ("Demos" says how Nadi knows).
 - `jobs[]` are systemd timers. `last_ok` is `null` if the job never ran or systemd forgot the result across a
   restart (Nadi remembers results it has seen). `running` is true while the job is at work. `scope` as for services.
+  `running_since`, `started_by` and `can_run` belong to "Run now" (below).
 - `doors[]` are the ways into the server. A door of the "port" kind is read from the kernel's list of listening
   ports (a test connection would start a service that is started on demand). It only says something is listening;
   the firewall's rules can't be read without root. `ok` is `null` until the first check.
@@ -278,9 +320,10 @@ Notes on fields:
   `/run/reboot-required` exists, so it is always `false` on systems that never write it. `last_run_ts` is when
   unattended upgrades last ran.
 - `events` holds the newest 40, newest first. `level`: `info`, `good`, `watch`, `warn`, `crit`. `kind`: `boot`,
-  `power`, `service`, `door`, `share`, `temp` (also used for load), `disk`, `mem`, `net`, `update`, `job`, `agent` (someone
-  asked an agent to look into an issue), `action` (someone stopped or started a demo), `nadi` (first start, or
-  trouble saving history). Nadi's own restarts are
+  `power`, `service`, `door`, `share`, `temp` (also used for load), `disk`, `mem`, `net`, `update` (also the result of
+  "Install updates"), `job`, `container`, `agent` (someone asked an agent to look into an issue), `action` (someone
+  pressed a button: a demo, a service, Run now, a container, Install updates, Restart the server), `nadi` (first
+  start, or trouble saving history). Nadi's own restarts are
   not logged. `link` is an address that belongs to the entry (the agent's thread), else `null`.
 - `forecast` is worked out once an hour from the history Nadi already keeps. `ts` is when; `null` before the first
   time. `disk.state` is `learning` (less than 3 days of history: every number is `null`), `steady` (not growing: no
@@ -298,7 +341,10 @@ Notes on fields:
 - `thresholds` are the marks the verdict uses on this server (the table at the end, or the settings file's
   `[thresholds]`). The page reads them from here so its colours always agree with the verdict.
 - `actions.agent` says whether this Nadi can ask an agent at all. Whether the person looking may press the button
-  is a different question, answered by `GET /api/me`.
+  is a different question, answered by `GET /api/me`. In the same way: `actions.logs` is `true` when
+  `[actions.logs]` is set; `actions.jobs` when any job has `run = true`; `actions.containers` when `[containers]`
+  has `restart = true` and `[actions]` allows someone; `actions.machine` when `[actions.machine]` has `upgrade` or `restart` set to `true`.
+- `containers`, `machine`, `discover` and `rewind` are described in their own sections below.
 
 ### What a machine without it looks like
 
@@ -318,16 +364,24 @@ The shape never changes. A part that is missing shows up as `null` readings or a
 | services, doors, shares or jobs set up | the list is `[]` |
 | history yet (a first start) | `forecast` has `state: "learning"` and `null` numbers; `uptime` is `{"since_ts": null, "pct_30d": null, "days": [], "outages": []}` |
 | `[actions]` table | `actions.agent` and `actions.demos` are `false`, issues have no `thread` key, `demos` is `{"ts": null, "items": []}`, `POST /api/act/agent` and `POST /api/act/demo` are `405` |
+| `[discover]` table | `discover` is `{"on": false, "ts": null, "more": 0}`, and no service has `found: true` |
+| `[open]` table and no `open` in the settings | every `open` is `null` |
+| `[actions.logs]` table | every `logs` is `false`, `actions.logs` is `false`, `may_read_logs` is `false`, `GET /api/logs` is `503` |
+| `[containers]` table | `containers` is `{"state": "off", "ts": null, "more": 0, "items": []}`, `actions.containers` is `false` |
+| `run = true` on any job | every `can_run` is `false`, `actions.jobs` is `false`, `POST /api/act/job` is `503` |
+| `[actions.machine]` table | `machine.upgrade` and `machine.restart` both have `offered: false` and `why_not: "off"`, `actions.machine` is `false` |
+| `[rewind]` table | `rewind` is `{"on": false, "keep_days": null, "since": null}`, `GET /api/rewind` and `GET /api/moment` are `404` |
 | `apt-check` tool (most systems other than Ubuntu) | `updates.pending` and `security` are `null`. Without unattended upgrades `last_run_ts` is `null` too. `reboot_required` is `false` |
 
 ## Who is asking (`GET /api/me`)
 
 ```json
-{"can_act": true, "name": "Asha", "device": "phone", "why": null}
+{"can_act": true, "may_read_logs": true, "name": "Asha", "device": "phone", "why": null}
 ```
 
 Reading the page needs no identity. Pressing a button does. `can_act` is `true` only when the request comes from a
-device that belongs to a person listed in `[actions] allow`. Nadi learns that in one of two ways: a request that
+device that belongs to a person listed in `[actions] allow`. `may_read_logs` is `true` when `can_act` is and
+`[actions.logs]` is set: the page shows "See the logs" only then. Nadi learns who is asking in one of two ways: a request that
 arrives straight over the tailnet is looked up with `tailscale whois <its address>`; a request that arrives through
 Tailscale Serve (the https address) carries the `Tailscale-User-Login` header, which Serve sets itself and removes
 from anything the browser sent. A device with a tag instead of an owner (a server, a container) is never allowed.
@@ -481,6 +535,487 @@ A service stopped this way is down on purpose: `stopped_by` names who did it, un
 also a watched service" above. It gets no row in the demo list. A service that is in the demo list too is stopped and
 started as that demo, so its row turns with it. Every press that did something, or tried to, is written to the journal.
 
+## Open (`open` on services, doors and containers)
+
+A link to the page of an app on this server. `open` is an object or `null`:
+
+```json
+{"url": "https://homelab.example.ts.net:8443/", "from": "serve", "public": false}
+```
+
+| Field | Meaning |
+|---|---|
+| `url` | The address to open, ready to use as it is. Only `http://` or `https://`, never with a login in it |
+| `from` | `settings`: written as `open = …` in the entry. `serve`: Nadi found it in Tailscale Serve's table |
+| `public` | `true` when Serve publishes the page to the whole internet (Funnel), `false` when only the tailnet can reach it, `null` for an address from the settings (Nadi cannot tell) |
+
+Where the address comes from, in this order:
+
+1. `open = "…"` in the `[[services]]` or `[[doors]]` entry, taken as written. It works without `[open]`.
+2. With `[open] serve = true`: Nadi reads `tailscale serve status --json` every 5 minutes. For each web handler that
+   passes requests to `http://127.0.0.1:<port>` or `http://localhost:<port>` (or `https://` or `https+insecure://` of
+   those, for an app that serves https itself; without a port, 80 for http and 443 for https), it looks for what listens on that
+   port: a process of Nadi's own account that runs in a watched or found service (the same socket table and
+   `/proc/<pid>/cgroup` that name the programs in `procs`), a probe whose `url` uses that port, or a container
+   that publishes it (`containers.items[].ports`). The link is `https://<name>:<port><path>`, or `http://…` when
+   Serve serves plain http there, without `:<port>` when it is 443 for https or 80 for http. One port with both:
+   the https one. A handler at a path other than `/` links to that path.
+3. Nothing found: `null`. Nadi never guesses.
+
+Never linked: Nadi's own Serve entry (it is this page), a doors entry through Serve (a door links only through
+`open` in the settings), a listener that belongs to another account and matches no probe or container, and an
+address the server binds directly on its Tailscale address: such a page gets a link only from `open = …`.
+
+`tailscale` missing, logged out or refusing, or a Serve answer Nadi does not understand: no links from Serve, one
+line in Nadi's log, and the links from the settings still work. A service that is stopped keeps its link; the page
+says the page will not answer while it is stopped.
+
+## Services Nadi found by itself (`[discover]`)
+
+With `[discover]` in the settings, What is running also lists the services of Nadi's own user that nobody named.
+Every 5 minutes Nadi asks its user's service manager for its unit files (one `systemctl --user` call); their state
+comes from the same `systemctl --user show` call the services check makes every 30 seconds. `discover` in the
+snapshot:
+
+| Field | Meaning |
+|---|---|
+| `on` | `true` when `[discover]` is set |
+| `ts` | When Nadi last looked, `null` before the first look |
+| `more` | How many more it found than the 24 it lists |
+
+A unit is listed when all of these hold: its unit file is in `~/.config/systemd/user` or
+`~/.local/share/systemd/user` (not generated, not made for one run with `systemd-run`, not from a package); it is
+enabled, or running now; it is not `Type=oneshot` and no timer starts it (that is a job); it is not Nadi itself, not
+a `[[services]]` entry with the same unit, not in `[discover] never`, and not a demo (its working folder inside
+`[actions.demos] roots`: it is in the demo list already).
+
+A found service is an entry of `services` with:
+
+- `key`: `auto.` and the unit's name without `.service`, with every character other than letters, digits and
+  `_ . -` turned into `-`, cut to 64 characters. When two units end up with the same key, the second (by unit
+  name) gets `-` and the first 6 hex digits of the SHA-256 of its unit name at the end, inside the 64. A key in
+  the settings file can never start with `auto.` (Nadi refuses such a file), so the two never meet.
+- `label`: the unit's `Description`, made one line and cut to 60 characters, else the unit's name. It is text
+  someone else wrote: shown, never used as a command or a path.
+- `what`: `""`. `scope`: `user`. `unit`: the unit's name. `found`: `true`.
+- `state`, `ok`, `since`, `mem`, `auto_restart`, `restarts` as for a watched service. `stopped_by`: `null`.
+  `can`: `[]`. `open` and `logs` as for any service.
+- `first_seen` and `new` (above). Everything the first look after Nadi starts with `[discover]` finds counts as
+  seen already, with `new: false`. So does everything after the history file was lost.
+
+Found services come after the ones from the settings, sorted by `label`. A found service is never judged: being
+down raises no issue, no `unit.<name>` issue either, writes nothing in the journal and sends no alert. Its lamp
+and its note say how it is. Once the settings name its unit in `[[services]]`, it is that entry and nothing else.
+A unit file that is deleted, or a unit that is disabled and stops, leaves the list at the next look. A listed unit
+that fails stays listed while it is failed, even when it is not enabled (a unit started by hand that crashed). And
+a failed unit of Nadi's user whose unit file lies in those two folders raises no `unit.<name>` issue either while
+`[discover]` is on, unless `[[services]]` names it, also when it failed before Nadi listed it.
+`systemctl` that hangs or fails: the last list stays for 3 looks, then no found services are listed.
+
+## Logs (`GET /api/logs`)
+
+The newest lines of the log of a service or a job, for the people in `[actions] allow` only. Off unless the
+settings have `[actions.logs]`.
+
+```
+GET /api/logs?kind=service&key=photo-library
+GET /api/logs?kind=service&key=photo-library&after=s=6a1f…;i=2b0c;b=93ce…;m=1f2e3d;t=63f0a1b2c3d4e;x=8c41…
+GET /api/logs?kind=job&key=backup&until=1797200000
+GET /api/logs?kind=upgrade
+```
+
+- `kind`: `service` (any entry of `services` with a unit, found ones included), `job`, or `upgrade` (the log of
+  "Install updates", see "The server card"; no `key`).
+- `key`: the entry's key. The unit, and whether it is a user or a system unit, come from Nadi's own lists, never
+  from the request.
+- `after`: a cursor from an earlier answer. Only lines after it come back. It must match journald's cursor format
+  exactly: `s=` 32 hex digits, `;i=`, `;b=` 32 hex digits, `;m=`, `;t=`, `;x=`, each of the others 1 to 16 hex digits,
+  in that order, nothing else. This and `until` are the only parts of a request that reach a command line.
+- `until`: Unix seconds. The lines up to that moment, and no following (Rewind). Not together with `after`.
+
+The request must carry the header `X-Nadi-Action: 1`, like a button's. Nadi asks
+`journalctl [--user] -u <unit> -o json --output-fields=MESSAGE,PRIORITY --no-pager -n <lines>` (with `--until`, or
+with `--after-cursor` and one line more: when that one more comes, more came than fit, and Nadi asks again for the
+newest `<lines>`), with a 5 second timeout for the whole request and at most 2 at once.
+
+```json
+{"kind": "service", "key": "photo-library", "unit": "photo-library.service", "scope": "user",
+ "lines": [{"ts": 1797222600.123, "priority": 6, "text": "Listening on port 8420"},
+           {"ts": 1797222611.807, "priority": 3, "text": "Could not open the photo folder"}],
+ "cursor": "s=6a1f…;i=2b0c;b=93ce…;m=1f2e3d;t=63f0a1b2c3d4e;x=8c41…",
+ "follow": true, "skipped": false, "state": "ok", "say": null}
+```
+
+| Field | Meaning |
+|---|---|
+| `lines` | Oldest first, so the newest is at the bottom. At most `[actions.logs] lines` (80). With `after`, only newer lines; `[]` when nothing new came |
+| `lines[].ts` | When journald wrote the line, Unix seconds with three decimals |
+| `lines[].priority` | journald's priority, `0` (emergency) to `7` (debug), or `null`. `3` and lower are errors: the page marks them with the level icon and word "Needs a look", never colour alone |
+| `lines[].text` | The message. Terminal colour codes and control characters removed, invalid UTF-8 and binary data replaced, cut to 500 characters. A message longer than 4 KB is not read at all (journalctl leaves it out unless asked for everything): its text is a short note that says so. Text someone else wrote: shown as text |
+| `cursor` | The cursor of the newest line in `lines`; when `lines` is empty, the `after` that was sent, or `null` |
+| `follow` | `true`: ask again with `after=<cursor>` (every 3 seconds while the panel is open and the tab is seen). `false` with `until` |
+| `skipped` | `true` when more lines came after the cursor than fit, and the oldest of them were left out |
+| `state` | `ok`; `empty` (the unit has written nothing that is still kept); `no-access` (Nadi's account may not read the system's logs: it needs the `adm` or `systemd-journal` group); `slow` (journalctl took longer than 5 seconds, or wrote more than 2 MB, or 64 KB of errors: it is stopped, and `lines` holds what came, `say` says which) |
+| `say` | One plain sentence for any `state` other than `ok`, else `null` |
+
+The answer has `Cache-Control: no-store`. The page never keeps logs (not in localStorage, not in the service
+worker), and Nadi never writes them into Rewind's history, the journal or an alert. A probe and a container have no
+logs in 1.5.
+
+| Status | Body | When |
+|---|---|---|
+| `200` | above | |
+| `400` | `{"ok": false, "error": "bad-request", "say": "…"}` | No `X-Nadi-Action` header, `kind` missing or unknown, `key` missing (or given with `upgrade`), a cursor that does not match, `until` that is not a plain number of seconds (digits, at most 6 after the point), both `after` and `until`, or one of these names given twice |
+| `403` | `{"ok": false, "error": "not-allowed", "say": "…"}` | The caller is not in `allow`, checked exactly as for a button (see `GET /api/me`) |
+| `404` | `{"ok": false, "error": "no-such-log", "say": "…"}` | No entry of that kind with that key, a probe, or `upgrade` while "Install updates" is not set up |
+| `429` | `{"ok": false, "error": "too-many", "say": "…"}` | More than one request a second from this person, or 2 already running. With `Retry-After: 1`. A person is the login Tailscale vouched for, whatever device or display name they use |
+| `502` | `{"ok": false, "error": "failed", "say": "…"}` | journalctl could not be run at all |
+| `503` | `{"ok": false, "error": "not-enabled", "say": "…"}` | `[actions.logs]` is not set (with or without `[actions]`) |
+
+Nadi checks in this order: the header (`400`), `503`, `403`, the rest of `400`, `404`, `429`. So a person who may
+not read learns nothing about the keys.
+
+## Run now (`POST /api/act/job`)
+
+Starts one scheduled job now, once, without waiting for it. Checked exactly like `POST /api/act/agent` (the
+headers, the `Origin`, who is asking, a JSON body of at most 1 KB): `{"job": "backup", "do": "run"}`. `do` must be
+`run`. The key must be that of a `[[jobs]]` entry with `run = true`; the unit comes from the settings.
+
+Nadi runs `systemctl [--user] start --no-block <unit>.service` and looks once, a second later. A `user` job needs
+nothing more. A `system` job needs the rule `./deploy.sh root-setup` installs, which names exactly the jobs with
+`run = true`; without it systemd refuses.
+
+In the snapshot, each job has:
+
+| Field | Meaning |
+|---|---|
+| `can_run` | `true` when the entry has `run = true` and the job is not running now and no press for it is under way. Whether this visitor may press is `can_act` of `GET /api/me` |
+| `running_since` | When the run that is going on now started, else `null` |
+| `started_by` | The name of who pressed Run now, for the run going on now or, once it ended, for the last run while it is the last one. `null` for a run the timer started. `Someone` when Nadi had no name |
+
+When the run ends, `last_ts` and `last_ok` say how it went, as for a run the timer started, and the note offers
+"See the logs".
+
+| Status | Body | When |
+|---|---|---|
+| `200` | `{"ok": true, "job": {…}, "say": "…"}` | Started, or already running (then nothing is started and `say` says since when). `job` is the entry of `jobs` as it is now |
+| `400` | `{"ok": false, "error": "bad-request", "say": "…"}` | Not JSON, too long, no `job`, a `do` other than `run`, or a missing header |
+| `403` | `{"ok": false, "error": "not-allowed", "say": "…"}` | The caller may not act, or the `Origin` is wrong |
+| `404` | `{"ok": false, "error": "no-such-job", "say": "…"}` | No job with that key has `run = true` |
+| `405` | plain text | Actions are switched off |
+| `429` | `{"ok": false, "error": "busy", "say": "…"}` | Another press is still under way (one at a time, for every button) |
+| `502` | `{"ok": false, "error": "no-permission", "say": "…"}` | systemd refused because the server does not let Nadi start it yet. `say` names `./deploy.sh root-setup` |
+| `502` | `{"ok": false, "error": "failed", "say": "…"}` | systemd refused for another reason, or did not answer in 20 seconds |
+| `503` | `{"ok": false, "error": "not-enabled", "say": "…"}` | Actions are on but no job has `run = true` |
+
+Every press is written to the journal (`kind: "action"`, `level: "info"`) with who asked. No alert goes out for it.
+
+## The server card (`machine` in the snapshot, `POST /api/act/machine`)
+
+"Install updates" and "Restart the server", on the server card in the Doors room. Off unless the settings have
+`[actions.machine]`. Both need `./deploy.sh root-setup`.
+
+```json
+"machine": {
+  "upgrade": {"offered": true, "why_not": null, "say": null, "running": true, "since": 1797222500.0,
+              "last": {"ts": 1797163400.0, "result": "done", "packages": 14, "say": "14 packages were updated."}},
+  "restart": {"offered": false, "why_not": "mount", "say": "/mnt/photos has no nofail in /etc/fstab. If its drive were missing, the server would not finish starting.", "last_ts": null}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `upgrade.offered` | `true` when the button can be shown: `upgrade = true` and the root unit `nadi-upgrade.service` is installed. Whether this visitor may press is `can_act` |
+| `upgrade.why_not` | `null` when offered, else `off` (`upgrade` is not `true`) or `no-helper` (the root unit is not installed). In a moment: `rewound` |
+| `upgrade.say` | One plain sentence for `why_not`, else `null` |
+| `upgrade.running` | `true` while `nadi-upgrade.service` runs. `since` is when it started, else `null` |
+| `upgrade.last` | The last finished run, from the file the root unit writes (below), or `null`. `result`: `done`, `failed`, or `busy` (apt was busy for 5 minutes, nothing was installed). `packages` is how many were upgraded, `null` when not known. `say` is one plain sentence |
+| `restart.offered` | `true` when `restart = true` and every check below passes |
+| `restart.why_not` | `null` when offered, else `off`, `encrypted`, `mount`, `cannot-check`, `upgrading` or `too-soon` (below). In a moment: `rewound` |
+| `restart.say` | One plain sentence for `why_not`, naming the disk or the mount, else `null` |
+| `restart.last_ts` | When a restart was last asked from Nadi, else `null` |
+
+Whether a restart is waiting is `updates.reboot_required`: the card reads it from there.
+
+A server that does not come back by itself after a restart would lock everyone out. So before offering it, Nadi
+checks, every 5 minutes, from files any account may read:
+
+- `encrypted`: the root file system sits on an encrypted device (a `dm` device whose `dm/uuid` starts with
+  `CRYPT-`, under `/` in `/sys/block`), or another file system mounted now (`/proc/mounts`) sits on one on the same
+  disk as `/`, or `/etc/crypttab` has a line without `nofail` or `noauto` and without a key file (its third field
+  missing, `none` or `-`). Each may ask for a passphrase at boot. Nadi cannot tell whether a key unlocks it by
+  itself, so the answer is no. A crypttab line with a key file (`/dev/urandom` for swap, a key on disk) passes.
+- `mount`: a line of `/etc/fstab` that the boot waits for and that may fail. Every line other than `/`, swap,
+  file systems without a device (`tmpfs`, `proc`, `sysfs` and the like) and those on the same disk as `/` must
+  have `nofail` or `noauto`.
+- `cannot-check`: one of those files (`/proc/mounts`, `/sys/block`, `/etc/fstab`, `/etc/crypttab`) could not be
+  read.
+- `upgrading`: updates are being installed. `too-soon`: a restart was asked from Nadi less than 10 minutes ago.
+
+`POST /api/act/machine` is checked exactly like `POST /api/act/agent`: `{"do": "upgrade"}` or `{"do": "restart"}`.
+
+- **upgrade**: `systemctl start --no-block nadi-upgrade.service`. The unit runs `apt-get update` and then
+  `apt-get upgrade` (never `dist-upgrade`, never removes a package, keeps changed config files, waits up to 5
+  minutes for apt's lock) in its own root unit, so losing the page or Nadi does not stop it.
+  When Nadi sees it has ended, it counts `updates.pending` and `security` again at once, not at the next
+  hourly look.
+- **restart**: Nadi writes the journal entry first (`kind: "action"`, title "Restarted from Nadi", with who asked),
+  answers, and a second later runs `systemctl reboot`. The page then shows its offline state and comes back by
+  itself. The boot entry after it says how long the server was away; with `[alerts] restarts = true` it goes out as
+  a message, as after any restart. Before it answers, Nadi asks logind whether this account may restart the
+  machine (`CanReboot`). Only the exact answer `yes` goes on: any other answer is `502 no-permission`, and no answer,
+an error or a timeout is `502 failed`. Either way nothing is kept or planned and the server is not restarted. When
+the reboot itself
+  is refused after the answer went out, the journal says so ("The server did not restart", `level: "watch"`) and
+  the 10 minutes are forgotten, so it can be tried again.
+
+| Status | Body | When |
+|---|---|---|
+| `200` | `{"ok": true, "machine": {…}, "say": "…"}` | Started (upgrade), about to restart (restart), or an upgrade already running (nothing is started) |
+| `400` | `{"ok": false, "error": "bad-request", "say": "…"}` | Not JSON, too long, a `do` that is neither word, or a missing header |
+| `403` | `{"ok": false, "error": "not-allowed", "say": "…"}` | The caller may not act, or the `Origin` is wrong |
+| `405` | plain text | Actions are switched off |
+| `409` | `{"ok": false, "error": "not-offered", "why_not": "…", "say": "…"}` | That button is not offered now: `why_not` as in the snapshot |
+| `429` | `{"ok": false, "error": "busy", "say": "…"}` | Another press is still under way |
+| `502` | `{"ok": false, "error": "no-permission", "say": "…"}` | systemd or logind refused: the server does not let Nadi do it yet (`./deploy.sh root-setup`) |
+| `502` | `{"ok": false, "error": "failed", "say": "…"}` | Refused for another reason, or no answer in 20 seconds |
+| `503` | `{"ok": false, "error": "not-enabled", "say": "…"}` | `[actions.machine]` sets neither `upgrade` nor `restart` |
+
+One machine action at a time: no restart while updates install, at most one restart in 10 minutes. Every press is
+written to the journal with who asked; no alert goes out for a press. When an upgrade ends, Nadi writes its result
+in the journal (`kind: "update"`, `level` `info` when done, `watch` when it failed or apt was busy).
+
+## Containers (`containers` in the snapshot, `POST /api/act/container`)
+
+Docker's containers, with their state, memory and restarts. Off unless the settings have `[containers]`. Nadi cannot
+ask Docker (its socket belongs to root), so a small root helper asks it every 30 seconds and writes a file Nadi
+reads in its 30 second doors check (see "The root helper's files" below).
+
+```json
+"containers": {"state": "ok", "ts": 1797222650.0, "more": 0, "items": [
+  {"name": "photo-db", "what": "The photo library's database", "image": "postgres:16", "state": "running",
+   "health": "healthy", "since": 1796893320.0, "restarts": 0, "policy": "unless-stopped", "ports": [],
+   "mem": 301989888, "ok": true, "open": null, "can": ["restart"]}
+]}
+```
+
+| Field | Meaning |
+|---|---|
+| `state` | `ok`; `stale` (the file is older than 90 seconds: `items` are as it last said); `missing` (no file: the helper is not installed); `unreadable` (the file is there but Nadi cannot read it, or it is not in the format below); `docker-down` (the helper says Docker is not answering); `off` (no `[containers]`). `items` is `[]` for `missing`, `unreadable`, `docker-down` and `off` |
+| `ts` | When the helper wrote the file, `null` without one |
+| `more` | How many more there are than the 32 listed |
+| `items[].name` | The container's name, as Docker's rule allows it: letters, digits and `_ . -`. Text someone else chose |
+| `items[].what` | The line for this name from `[containers] what`, else `""` |
+| `items[].image` | The image it runs, made one line and cut to 80 characters. Text someone else chose |
+| `items[].state` | Docker's word: `created`, `running`, `paused`, `restarting`, `removing`, `exited` or `dead` |
+| `items[].health` | Docker's health check: `starting`, `healthy`, `unhealthy`, or `null` without one. Shown, never an issue in 1.5 |
+| `items[].since` | When it started (running, paused, restarting) or ended (exited, dead), else `null` |
+| `items[].restarts` | How often Docker started it again by its restart policy (Docker's `RestartCount`) |
+| `items[].policy` | Docker's restart policy: `no`, `always`, `unless-stopped` or `on-failure` |
+| `items[].ports` | The TCP ports it publishes on the server, sorted |
+| `items[].mem` | Bytes of memory, read by Nadi from the container's cgroup (`/sys/fs/cgroup/system.slice/docker-<id>.scope/memory.current`). `null` when not running or not found |
+| `items[].ok` | `false` when it is trouble (below), else `true`. A container is never judged while `state` is not `ok` |
+| `items[].open` | As for a service (see "Open"): only through Serve, for a published port |
+| `items[].can` | `["restart"]` when `actions.containers` is `true`, `state` is `ok`, the container is `running`, `restarting`, `exited` or `created`, and no press is under way. Else `[]` |
+
+The list holds at most 32: trouble first, then the running ones, then the rest, each by name. A container that
+ran for a moment and went (`docker run --rm`) is listed only once two files in a row had it. A container without a
+restart policy that has ended stays listed for 24 hours, then leaves.
+
+**Trouble.** A container whose policy is `always`, `unless-stopped` or `on-failure` and that is not running, or
+that restarted 3 times in 10 minutes, is an issue `container.<name>` at `warn` ("Needs a look"), like a watched
+service: in the verdict, in the journal (`kind: "container"`) and in the alerts. While the file is `stale`,
+`unreadable` or `docker-down`, no new container issue starts and those showing stay, for 10 minutes (Docker itself
+is watched as a service). After 10 minutes of that, or at once when the file is `missing` (the helper is gone),
+those showing are dropped without a journal line: Nadi cannot tell whether they mended, so it says neither "back"
+nor anything else. The next fresh file judges every container again. A container Nadi saw running counts as not running only once two files in a row say so: one
+file can land in the middle of a restart.
+
+`POST /api/act/container` restarts one. Checked exactly like `POST /api/act/agent`:
+`{"container": "photo-db", "do": "restart"}`. `do` must be `restart`. The name must match Docker's rule and be in
+Nadi's own list from the file at that moment. Nadi takes the full id that list has for the name and runs
+`systemctl start nadi-docker-restart@<id>.service` (64 hex digits, never the name), and waits for it, 60 seconds at
+most. That root unit restarts exactly that id when Docker still lists it (what `docker restart` does, through the
+same socket), and refuses otherwise: a container made since under the same name is not the one that was pressed.
+Then it has the helper write the file again at once.
+
+| Status | Body | When |
+|---|---|---|
+| `200` | `{"ok": true, "container": {…}, "say": "…"}` | Restarted. `container` is the item as the file now has it |
+| `400` | `{"ok": false, "error": "bad-request", "say": "…"}` | Not JSON, too long, no `container`, a `do` other than `restart`, or a missing header |
+| `403` | `{"ok": false, "error": "not-allowed", "say": "…"}` | The caller may not act, or the `Origin` is wrong |
+| `404` | `{"ok": false, "error": "no-such-container", "say": "…"}` | No container of that name is listed now |
+| `405` | plain text | Actions are switched off |
+| `409` | `{"ok": false, "error": "not-offered", "say": "…"}` | Its `can` holds no `restart` now (its state, or the file is not fresh) |
+| `429` | `{"ok": false, "error": "busy", "say": "…"}` | Another press is still under way |
+| `502` | `{"ok": false, "error": "no-permission", "say": "…"}` | systemd refused: the root unit or its rule is not installed (`./deploy.sh root-setup`) |
+| `502` | `{"ok": false, "error": "failed", "say": "…"}` | The restart failed (the container went, or another one has its name now) or took longer than 60 seconds |
+| `503` | `{"ok": false, "error": "not-enabled", "say": "…"}` | `[containers]` is not set, or its `restart` is not `true` |
+
+Every press is written to the journal with who asked. No alert goes out for it.
+
+## Rewind (`GET /api/rewind`, `GET /api/moment`)
+
+With `[rewind]`, once a minute, in the same write as the minute row of the history, Nadi keeps one more row: the
+moment. It holds what the page needs to draw the server at that minute and the history row lacks. Rows older than
+`keep_days` go in the hourly clean-up. Logs and anything secret are never kept. Both requests are open to anyone
+who can read the page, like `/api/now`.
+
+A moment is the server at the worst verdict of its minute (the latest of equals), so a short alarm is never lost
+between two minutes; each thread's load is the minute's average. Memory in a moment (`services`, `containers`,
+`procs`) is kept to three figures.
+
+`rewind` in the snapshot: `{"on": true, "keep_days": 7, "since": 1796700000.0}`. `since` is the oldest moment kept,
+`null` before the first.
+
+### The strip (`GET /api/rewind?range=1h|24h|7d`)
+
+No `range` means `24h`; another word is `400`.
+
+```json
+{"range": "24h", "step_s": 300, "since": 1796700000.0, "keep_from": 1796617862.0,
+ "t": [1797136200, 1797136500, 1797136800],
+ "level": ["ok", "warn", null],
+ "gaps": [{"start": 1797136800.0, "end": 1797137400.0, "kind": "off"}]}
+```
+
+- Ranges, mark size, marks: `1h` 1 minute × 60, `24h` 5 minutes × 288, `7d` 30 minutes × 336. `t` holds the
+  start of each mark, the last one holds now.
+- `level` holds the worst verdict level of the moments in each mark, `null` when none was kept there.
+- `gaps` are the stretches of 2 minutes or more inside the range with no moment, oldest first, cut to the range.
+  `kind`: `off` (the server was off), `blind` (it was on, but Nadi was not writing: a deploy, Nadi stopped) or
+  `unkept` (before `since`, or older than `keep_from`, or a stretch where Rewind was switched off: only the
+  history's vitals are kept). A stretch before `since` is `unkept` only where the history has its minutes; where
+  it has none, it is `off` or `blind` by the same rules as any other gap.
+- `keep_from` is now minus `keep_days`.
+- Nadi builds each range at most once a minute and answers from that.
+
+### One moment (`GET /api/moment?ts=<Unix seconds>`)
+
+The kept minute nearest to `ts` (the minute that holds `ts` first), within 2 minutes, in the shape of `/api/now`,
+plus:
+
+| Field | Meaning |
+|---|---|
+| `at` | The minute the row is for (Unix seconds, the start of the minute) |
+| `rewound` | `true`. The live snapshot never has it |
+| `kept` | `full`: a moment row. `vitals`: older than `keep_days` but within the 90 days of history, a minute with no moment (Rewind was off), or a moment row that can't be read, so only the vitals |
+| `format` | The version of the row's format, so a page can tell a row it does not know. With `kept: "vitals"`, the format this Nadi writes |
+
+What a moment holds, field by field. Anything the table does not name is as in `/api/now` at the time of asking
+(the host's names, `thresholds`, the settings' labels):
+
+| Field | In a moment |
+|---|---|
+| `ts` | Same as `at` |
+| `host.boot_ts`, `host.uptime_s` | `null` |
+| `verdict` | `level`, `headline`, `summary` and `issues` with `key`, `level`, `title`. Each issue's `detail`, `since`, `next` and `self_heals` are `null`; `thread` is left out |
+| `cpu` | `pct` (the minute's average), `load` `[load1, null, null]`, `cores` and `threads`, `per_thread` with each thread's `pct` averaged over the minute (`mhz` `null`). `mhz_avg`, `mhz_max` are `null` |
+| `mem` | `total`, `pct`, `swap_total`, `swap_pct`; `used` and `available` worked out from `pct`; `cache`, `free`, `swap_used` `null` |
+| `disks` | The main disk only, with `pct` from the history and `used`, `free` worked out from it |
+| `disk_io`, `net_io` | The minute's averages |
+| `temps` | `cpu_c` (the minute's average), `cpu_crit_c`; `sensors` holds `cpu` and `ssd` only; `cores` `[]`; `fans` one entry with the fastest fan, or `[]` |
+| `nvme` | `temp_c` from the history; the rest as now |
+| `battery` | `present` and `pct`; every other reading `null`; `charger` with every member `null` |
+| `net` | Not kept: every reading `null`, `wifi` `null`, `tailscale` with every member `null` and `peers` `[]`. The page says it is not kept, never "a network cable" |
+| `folders`, `demos`, `updates`, `forecast`, `uptime` | Not kept: `folders` `{"ts": null, "base": null, "items": []}`, `demos` `{"ts": null, "items": []}`, `updates` with every member `null`, `forecast` and `uptime` `null` |
+| `services` | Each kept one: `key`, `state`, `ok`, `mem`, `found` (and `label` for a found one); the rest from the settings. `since`, `auto_restart`, `restarts`, `stopped_by`, `first_seen` `null`; `new` `false`; `can` `[]`; `open` `null`; `logs` as now, but `false` for a service that is not in the live list (a found one that left: `/api/logs` knows only live keys). A service that is gone from the settings since is left out |
+| `doors`, `shares` | `key` and `ok`; `detail` `null`; `open` `null`; the rest from the settings |
+| `jobs` | `key`, `last_ts`, `last_ok`, `running`; `next_ts`, `running_since`, `started_by` `null`; `can_run` `false`; `logs` as now |
+| `containers` | `state` (the helper's) and each item's `name`, `state`, `mem`, `ok`; `what` from the settings; `image`, `health`, `since`, `restarts`, `policy` `null`; `ports` `[]`; `open` `null`; `can` `[]`; `ts` `null`; `more` `0` |
+| `procs` | `count` `null`; `by_cpu` and `by_mem` the six busiest of the minute each, with `name`, `service`, `cpu_pct`, `mem`; `pid` and `user` `null` |
+| `events` | The journal's newest 40 entries up to `at`, newest first |
+| `actions` | Every flag `false`, except `logs` as now: the past cannot be pressed, and its logs can be read with `until` |
+| `machine` | Both buttons with `offered: false` and `why_not: "rewound"`; `running` `false`; `last` `null`; `last_ts` `null` |
+| `discover` | `on` as now, `ts` `null`, `more` `0` |
+| `rewind` | As now |
+
+With `kept: "vitals"`, only the history's vitals are there: `verdict` is
+`{"level": null, "headline": null, "summary": null, "issues": []}`, `per_thread`, `services`, `doors`, `shares`,
+`jobs`, `containers.items`, `procs.by_cpu` and `procs.by_mem` are `[]`, and `containers.state` is `off`.
+
+| Status | Body | When |
+|---|---|---|
+| `200` | above | |
+| `400` | `{"error": "…"}` | No `ts`, or one that is not a finite number |
+| `404` | `{"error": "no-moment", "before": 1797136740.0, "after": null}` | No row within 2 minutes of `ts`. `before` and `after` are the nearest minutes on each side that would answer `200`, or `null` |
+| `404` | `{"error": "not-enabled"}` | `[rewind]` is not set (also for `/api/rewind`) |
+| `503` | `{"error": "unavailable"}` | The history file can't be read (also for `/api/rewind`). The live page is not touched |
+| `503` | `{"error": "busy"}` | Two moments or strips are being built already, and this request waited 2 seconds for its turn (also for `/api/rewind`). Ask again in a moment |
+
+At most two moments or strips are built at the same time, for everyone together. A strip is built by one request at
+a time for each range, and the others take its answer. The answers of the last 64 minutes asked for are kept for a
+minute, by the minute they are for, so dragging over the same minutes again opens no row.
+
+A clock that jumps (NTP) can write a minute twice: the newer row wins.
+
+## The root helper's files
+
+Containers and the server card need root, which Nadi does not have. `./deploy.sh root-setup` installs a few root
+units once (the person types their password once), and they write files Nadi reads. Nadi reads each one through
+`NADI_ROOT`, so the tests can point it at fixtures. The units:
+
+- `nadi-containers.service`: asks Docker's socket every 30 seconds and writes `/run/nadi/containers.json`. It also
+  writes at once when it gets `SIGUSR1`.
+- `nadi-docker-restart@<id>.service`: a oneshot that restarts the container whose full id (64 hex digits) is `%i`
+  (never `%I`), only when Docker lists exactly that id right now, and refuses anything else (a name, a short id, a
+  container that has gone). Then it sends `SIGUSR1` to `nadi-containers.service`.
+- `nadi-upgrade.service`: the oneshot of "Install updates". It writes `/var/lib/nadi/upgrade.json`.
+- A polkit rule that lets the account Nadi runs as start exactly these units (`nadi-docker-restart@` only with a
+  64 hex digit instance), the system jobs with `run = true`, and reboot (`org.freedesktop.login1.reboot` and
+  `reboot-multiple-sessions`), each only while its setting is on. polkit sees the unit and the verb, not the job
+  mode, so the account may also start one of those units in a mode that cancels other jobs queued for it.
+- `/usr/local/lib/nadi/granted.sha256`: the SHA-256 of the rule root-setup installed, or `none` without one,
+  `0644` so anyone may read it. A normal deploy works out the rule its settings ask for and compares, without
+  sudo. When they differ it says the server still allows the old rule until `./deploy.sh root-setup` runs again.
+
+`nadi-containers.service` asks Docker once every 30 seconds. One whole refresh (the list and every container's page)
+has 20 seconds; past that it is given up and the old file stays, so its `ts` says how old it is. Its signal
+handlers only set a flag, and the signal wakes the wait at once.
+
+### `/run/nadi/containers.json`
+
+```json
+{
+  "version": 1,
+  "ts": 1797222650.0,
+  "docker": "ok",
+  "containers": [
+    {"id": "4f2a…64 hex digits…", "name": "photo-db", "image": "postgres:16", "state": "running",
+     "health": "healthy", "created": 1796000000.0, "started": 1796893320.0, "finished": null,
+     "restarts": 0, "policy": "unless-stopped", "ports": [5432]}
+  ]
+}
+```
+
+- The folder `/run/nadi` is `0750` and the file `0640`, owned by root, with the primary group of the account Nadi
+  runs as (root-setup writes it into the unit in place of `@NADI_GROUP@`, and refuses to install the unit while the
+  placeholder is still there). No group is made, so nobody has to log in again. The file is
+  written to a new file in the same folder and renamed over the old one, so Nadi never reads half of it. At most
+  100 containers, sorted by name; the whole file at most 256 KB.
+- `version` is `1`. `ts` is when it was written. `docker` is `ok`, or `down` when the socket is missing or did not
+  answer in 5 seconds; then `containers` is `[]`.
+- Each container, from `GET /containers/json?all=1` and `GET /containers/<id>/json`: `id` (64 hex digits), `name`
+  (without Docker's leading `/`), `image`, `state` (Docker's word), `health` (`State.Health.Status`, else `null`),
+  `created`, `started` and `finished` (Unix seconds, `null` for Docker's zero time), `restarts` (`RestartCount`),
+  `policy` (`HostConfig.RestartPolicy.Name`, `no` when empty), `ports` (the published TCP ports on the server,
+  unique, sorted).
+- Nadi takes a file with another `version`, one that is not JSON, or one over the limit as `unreadable`. It skips a
+  container whose `id` or `name` breaks the rules above.
+
+### `/var/lib/nadi/upgrade.json`
+
+```json
+{"version": 1, "started": 1797163020.0, "ended": 1797163400.0, "result": "done", "packages": 14,
+ "reboot_required": false}
+```
+
+- `0644`, owned by root, written the same way. `result` is `running` while it works, then `done`, `failed` or
+  `busy` (apt's lock was held for 5 minutes and nothing was installed). `ended` is `null` while it runs.
+  `packages` is how many were upgraded, `null` when not known.
+- Whether it is running now comes from systemd (`nadi-upgrade.service` is `activating`), not from this file: a
+  file that says `running` after a power cut is a run that did not end.
+
 ## The service worker (`GET /sw.js`)
 
 The page's own script `web/sw.js`, with two lines in front:
@@ -542,6 +1077,7 @@ keeps or answers `/api/…` requests, which always go to the server.
 | Internet unreachable for 2 min | | yes | |
 | A job's last run failed, or a systemd unit is in `failed` | yes | | |
 | A job's last run is older than its `max_age_h` | yes | | |
+| A container with a restart policy is not running, or restarted 3 times in 10 minutes | | yes | |
 | Restart needed for updates | yes | | |
 | Main disk full within `disk_days` (14) days, by the outlook | yes | | |
 
@@ -556,6 +1092,8 @@ How the rules avoid false alarms:
 - A service, probe, door or share that looks down right after looking fine is checked again 10 s later before it counts.
   A service that is `activating` gets 2 minutes. The home network door needs two failed checks in a row.
 - A service stopped with Nadi's own button is down on purpose until it runs again (see "Demos").
+- A service Nadi found by itself is never judged. Neither is a container while the root helper's file is old or
+  missing: issues that were showing stay, and no new one starts.
 - For the first 2 minutes after the server starts, services, doors, shares, internet and jobs are not judged.
 - When a check could not be made at all (the tool didn't answer), open issues stay open instead of "solving" themselves.
 - A rule whose reading is `null` is simply not judged: a machine with no battery never gets a battery warning.

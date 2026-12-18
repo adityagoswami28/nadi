@@ -31,12 +31,29 @@ function away() {
   return ts && ts.state === null && ts.ip === null ? AWAY_PLAIN : AWAY;
 }
 
+// ---------------------------------------------------------------- a reason the page knows
+
+// Sometimes the page knows why the line is down: someone pressed "Restart the server" on the
+// server card (machine.js). Then that speaks instead of the usual guesses: { fact, advice, word }
+// or null, where word is the small word in the top bar.
+let reason = null;
+
+/** Let fn(conn, now) say what the line's state means while it knows. */
+export function speakForLine(fn) { reason = typeof fn === "function" ? fn : null; }
+
+function known(conn, now) {
+  try { return reason ? reason(conn, now) : null; }
+  catch (err) { console.error("[nadi] the line's reason failed", err); return null; }
+}
+
 /**
  * What to say about the line to the server: one fact and, where there is something to try, one
  * thing to try (a list of whole sentences). Null while there is nothing to say: the line is
  * live, or the wait is still too short to speak of.
  */
 export function lineWords(conn, now = Date.now()) {
+  const why = known(conn, now);
+  if (why) return { fact: why.fact, advice: why.advice || [] };
   if (conn.status === "live" || !conn.settled) return null;
   const quiet = conn.lastEventAt ? Math.max(0, now - conn.lastEventAt) / 1000 : null;
   const last = conn.hasData && quiet !== null ? `Last heard ${heard(conn.lastEventAt, now)}.` : null;
@@ -66,7 +83,14 @@ export function noPulseWords(conn) {
 }
 
 /** The small word beside the dot in the top bar. */
+/** The small word of a reason the page knows ("restarting", "not back yet"), or null. */
+export function knownWord(conn) {
+  return known(conn, Date.now())?.word || null;
+}
+
 export function lineWord(conn) {
+  const why = known(conn, Date.now());
+  if (why?.word) return why.word;
   if (conn.status !== "live" && conn.offline) return "offline";
   return { connecting: "connecting", live: "live", stale: "waiting", lost: "reconnecting" }[conn.status] || conn.status;
 }

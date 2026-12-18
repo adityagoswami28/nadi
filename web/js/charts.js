@@ -445,6 +445,18 @@ export function createChart(host) {
       }
     }
 
+    // ---- Rewind: an upright line at the minute the page shows
+    if (isNum(model.mark) && n > 1) {
+      const step = model.step || (t[n - 1] - t[0]) / (n - 1) || 1;
+      const at = (model.mark - t[0]) / step;
+      if (at >= -0.5 && at <= n - 0.5) {
+        const xx = Math.round(x(clamp(at, 0, n - 1))) + 0.5;
+        svg.append(s("g", { class: "chart-then" },
+          s("line", { x1: xx, x2: xx, y1: m.t, y2: m.t + ph }),
+          s("text", { class: "chart-reflabel", x: xx > W - 60 ? xx - 5 : xx + 5, y: m.t + 9, "text-anchor": xx > W - 60 ? "end" : "start" }, "Then")));
+      }
+    }
+
     if (hover >= 0) showAt(Math.min(hover, geo.last));
   }
 
@@ -519,10 +531,27 @@ export function createChart(host) {
     clearTimeout(touchHideTimer);
     showAt(indexFromEvent(e));
   });
+  let pressAt = null;            // where a press began, to tell a tap from a drag along the line
   plot.addEventListener("pointerdown", (e) => {
     if (!geo || tableOn) return;
     clearTimeout(touchHideTimer);
+    pressAt = { x: e.clientX, y: e.clientY };
     showAt(indexFromEvent(e));
+  });
+  // Rewind: a tap (or a click) on a point shows the whole page at that minute; Enter does it from the keyboard
+  const pick = () => {
+    if (!geo || !model || typeof model.pick !== "function" || hover < 0 || hover > geo.n - 1) return false;
+    const ts = model.t[hover];
+    if (!isNum(ts)) return false;
+    hideTip();
+    model.pick(ts + (model.step || 0) / 2);
+    return true;
+  };
+  plot.addEventListener("click", (e) => {
+    const p = pressAt;
+    pressAt = null;
+    if (!p || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 8) return;
+    pick();
   });
   plot.addEventListener("pointerleave", (e) => {
     if (e.pointerType === "mouse") hideTip();
@@ -538,6 +567,7 @@ export function createChart(host) {
     else if (e.key === "ArrowRight") { showAt((hover < 0 ? -1 : hover) + (e.shiftKey ? stepBig : 1)); e.preventDefault(); }
     else if (e.key === "Home") { showAt(0); e.preventDefault(); }
     else if (e.key === "End") { showAt(geo.n - 1); e.preventDefault(); }
+    else if (e.key === "Enter" && hover >= 0 && pick()) e.preventDefault();
     else if (e.key === "Escape" && hover >= 0) { hideTip(); e.stopPropagation(); e.preventDefault(); }
   });
   plot.addEventListener("blur", hideTip);

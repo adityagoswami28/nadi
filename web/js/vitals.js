@@ -28,6 +28,7 @@ export function vitalOfIssue(key) {
 export function sectionOfIssue(key) {
   const k = String(key || "").toLowerCase();
   if (/^(service|unit|probe)/.test(k)) return "sec-services";
+  if (/^container/.test(k)) return "sec-containers";
   if (/^(door|way|ssh|cockpit)/.test(k)) return "sec-doors";
   if (/^share/.test(k)) return "sec-shares";
   if (/^(job|backup|update|reboot|restart)/.test(k)) return "sec-night";
@@ -178,7 +179,8 @@ export function readVitals(s) {
     },
     battery: {
       level: flag("battery", batteryLevel(bat)), raw: hasBattery ? bat.pct : null, value: hasBattery ? num(bat.pct) : null, unit: "%",
-      sub: batteryWords(bat, true), pct: hasBattery ? bat.pct : null, present: hasBattery,
+      // a moment of the past (Rewind) keeps the charge alone: never "no reading", never "no battery"
+      sub: s.rewound === true && hasBattery ? "Only the charge kept" : batteryWords(bat, true), pct: hasBattery ? bat.pct : null, present: hasBattery,
       meterLevel: batteryLevel(bat),
     },
     temperature: {

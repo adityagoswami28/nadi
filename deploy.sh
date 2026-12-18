@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # deploy.sh: put Nadi on your server, check it, or take it off again.
 # Run it on your own computer, not on the server. It reaches the server over ssh,
-# never uses sudo, and can be run as often as you like.
+# never uses sudo (root-setup aside), and can be run as often as you like.
 #
 #   ./deploy.sh                    deploy (same as "deploy")
 #   ./deploy.sh deploy --skip-tests
 #   ./deploy.sh status             is it running, how much it uses, who can reach it
 #   ./deploy.sh logs               its last 80 log lines
 #   ./deploy.sh undo               remove it from the server (keeps its history)
+#   ./deploy.sh root-setup         install the root helper for the buttons that need root
+#   ./deploy.sh root-setup undo    remove the root helper again
 #
 # Every command needs your settings file: a copy of nadi.example.toml with your server
 # in it. This script reads its [deploy] and [server] tables, and sends the whole file
@@ -67,6 +69,8 @@ HTTPS_HOST=""                         #   the name in it
 HTTPS_PORT=""                         #   the port in it (443 when it names none)
 ACT_SERVE="none"                      # the agent button: "none" (not set up), else [actions] serve as "true" or "false"
 ALERT_FILES=()                        # [[alerts.to]] token_file and chat_file, as "token:<path>" or "chat:<path>"
+ROOT_ON=0                             # 1 when a setting needs the root helper (./deploy.sh root-setup)
+BACKEND_DIR=""                        # the backend the settings were read with
 
 SSH_OPTS=(-o ConnectTimeout=10)
 FAILED=0                              # how many checks failed
@@ -248,6 +252,13 @@ acts = acts if isinstance(acts, dict) else {}
 print("ACT_SERVE=%s" % ("none" if not (acts.get("allow") and isinstance(acts.get("agent"), dict))
                         else "true" if acts.get("serve") is True else "false"))
 
+# Does anything here need the root helper (root-setup)? The deploy then says when it is missing.
+from nadi import machine
+_watch = found["watch"]
+_mach = (_watch.get("actions") or {}).get("machine") or {}
+print("ROOT_ON=%d" % bool(machine.system_units(_watch) or _watch.get("containers")
+                          or _mach.get("upgrade") or _mach.get("restart")))
+
 # The files that hold the alert secrets. Only their paths are read here, never what is in
 # them: after the copy, the deploy looks on the server whether each one is there and closed
 # to other accounts. The backend's check above has already judged the [alerts] table, so
@@ -272,6 +283,7 @@ PY
 load_settings() {
   local out="" key value
   ALERT_FILES=()
+  BACKEND_DIR="$HERE/backend"
   if [ -z "$CONFIG" ] && [ -f "$HERE/nadi.toml" ]; then CONFIG="$HERE/nadi.toml"; fi
   [ -n "$CONFIG" ] || die "No settings file yet. Make one from the example and put your server in it:
     cp nadi.example.toml nadi.toml
@@ -293,6 +305,7 @@ load_settings() {
       HTTPS_HOST) HTTPS_HOST="$value" ;;
       HTTPS_PORT) HTTPS_PORT="$value" ;;
       ACT_SERVE)  ACT_SERVE="$value" ;;
+      ROOT_ON)    ROOT_ON="$value" ;;
       ALERT_FILE) ALERT_FILES+=("$value") ;;
     esac
   done <<EOF
@@ -810,6 +823,7 @@ step_verify() {
   check_closed
   check_listeners
   check_alert_files
+  check_granted
 
   # A program that starts, answers once and then crashes would pass the checks above
   # while systemd restarts it every 5 s. Same process as at the start = it stayed up.
@@ -968,8 +982,446 @@ cmd_undo() {
   if [ "$FAILED" -ne 0 ]; then exit 1; fi
 }
 
+# ---------------------------------------------------------------- root-setup
+
+# The one command of this script that uses sudo, and the only one that changes anything
+# outside your own account. A normal deploy never comes here.
+#
+# What it installs (API.md "The root helper's files"), all of it from root/ beside this script
+# and from your settings file, nothing fetched:
+#   /usr/local/lib/nadi/                   the helpers' programs, root's, 0755
+#   /etc/systemd/system/nadi-*.service     their units, root's, 0644
+#   /etc/polkit-1/rules.d/50-nadi.rules    the rule that lets Nadi's account start exactly those
+#                                          units, the system jobs with run = true, and restart
+#                                          the server: each only while its setting is on
+#   /usr/local/lib/nadi/granted.sha256     the SHA-256 of that rule ("none" without one), which
+#                                          anyone may read: a normal deploy compares it with the
+#                                          rule the settings ask for, without sudo
+# /run/nadi is read through the primary group of Nadi's account (`id -gn` on the server): no
+# group is made, and nobody has to log in again.
+#
+# How. Everything is made on this computer first, shown here in full, packed into one file and
+# copied to the server. Then one sudo command runs over `ssh -t`, so you type your password
+# once, on the server. That command copies the package somewhere only root can write, checks it
+# is byte for byte what was shown here (its SHA-256), and only then unpacks and runs it. Running
+# it again is safe: it makes the server match the settings again. `root-setup undo` removes
+# all of it.
+#
+# What this changes about safety: polkit cannot tell which program of an account asks. Any
+# program that runs as Nadi's account can now start those few units and restart the server,
+# which before needed your password. The rule names the units one by one and nothing else: it
+# cannot install a package or run a command of its own choosing.
+#
+# What the checks protect: the package, between this computer and root. sudo is called by its
+# full path (/usr/bin/sudo) and the root part runs with a clean environment and a fixed PATH;
+# root copies the package only when it is a plain file (no link, no pipe, no device, at most
+# 8 MB), opened without following links, and runs it only when its SHA-256 is the one shown
+# here. A program that already runs as your account on the server could still watch you type
+# the sudo password: root-setup cannot protect an account that is already taken over.
+
+ROOT_FILES="nadi-upgrade.py nadi-upgrade.service nadi-containers.py nadi-containers.service nadi-docker-restart@.service"
+
+# Reads the settings file with the backend's own checks, writes the polkit rule
+# (backend/nadi/machine.py polkit_rules) and the package's files into a folder, packs them,
+# and prints the package's SHA-256 and what the settings switch on.
+IFS= read -r -d '' ROOT_PY <<'PY' || true
+import hashlib
+import os
+import re
+import shutil
+import sys
+import tarfile
+
+config_path, backend, user, mode, folder, here = sys.argv[1:7]
+sys.dont_write_bytecode = True
+sys.path.insert(0, backend)
+from nadi import config, machine
+
+if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user):
+    sys.exit("the account on the server is %r, which root-setup does not use as a name" % user)
+try:
+    found = config.read_file(config_path)
+except config.ConfigError as exc:
+    sys.exit(str(exc))
+if found is None:
+    sys.exit("there is no settings file at %s" % config_path)
+watch = found["watch"]
+units = machine.system_units(watch)
+containers = watch.get("containers")
+mach = (watch.get("actions") or {}).get("machine") or {}
+bundle = os.path.join(folder, "bundle")
+os.makedirs(os.path.join(bundle, "files"))
+shutil.copy(os.path.join(folder, "install.sh"), os.path.join(bundle, "install.sh"))
+lines = ["USER=" + user, "MODE=" + mode, "UNITS=" + " ".join(units),
+         "CONTAINERS=" + ("on" if containers else "off"),
+         "CONTAINER_RESTART=" + ("on" if containers and containers.get("restart") else "off"),
+         "UPGRADE=" + ("on" if mach.get("upgrade") else "off"),
+         "REBOOT=" + ("on" if mach.get("restart") else "off")]
+with open(os.path.join(bundle, "settings"), "w") as fh:
+    fh.write("\n".join(lines) + "\n")
+if mode == "install":
+    rules = machine.polkit_rules(user, watch)
+    if rules:
+        with open(os.path.join(bundle, "50-nadi.rules"), "w") as fh:
+            fh.write(rules)
+    for name in os.environ["ROOT_FILES"].split():
+        source = os.path.join(here, "root", name)
+        if os.path.isfile(source):
+            shutil.copy(source, os.path.join(bundle, "files", name))
+pack = os.path.join(folder, "nadi-root-setup.tar")
+with tarfile.open(pack, "w", format=tarfile.USTAR_FORMAT) as tar:
+    for dirpath, dirnames, filenames in os.walk(bundle):
+        dirnames.sort()
+        for name in sorted(filenames):
+            full = os.path.join(dirpath, name)
+            info = tar.gettarinfo(full, os.path.relpath(full, bundle))
+            info.uid = info.gid = 0
+            info.uname = info.gname = "root"
+            info.mtime = 0
+            info.mode = 0o644
+            with open(full, "rb") as fh:
+                tar.addfile(info, fh)
+with open(pack, "rb") as fh:
+    print("SHA=" + hashlib.sha256(fh.read()).hexdigest())
+for line in lines:
+    print(line)
+PY
+
+# Runs as root on the server, from the checked package: install.sh <folder of the package>.
+# It reads what to do from the package's `settings` file and from nothing else.
+IFS= read -r -d '' ROOT_INSTALL_SH <<'SH' || true
+set -euo pipefail
+umask 022
+d="$1"
+LIB=/usr/local/lib/nadi
+UNITS_DIR=/etc/systemd/system
+RULE=/etc/polkit-1/rules.d/50-nadi.rules
+ok()   { printf '  \xe2\x9c\x93 %s\n' "$*"; }
+bad()  { printf '  \xe2\x9c\x97 %s\n' "$*"; FAILED=$((FAILED+1)); }
+note() { printf '  ! %s\n' "$*"; }
+FAILED=0
+USER_NAME="" MODE="" UNITS="" CONTAINERS="off" CONTAINER_RESTART="off" UPGRADE="off" REBOOT="off"
+while IFS='=' read -r key value; do
+  case "$key" in
+    USER) USER_NAME="$value" ;;
+    MODE) MODE="$value" ;;
+    UNITS) UNITS="$value" ;;
+    CONTAINERS) CONTAINERS="$value" ;;
+    CONTAINER_RESTART) CONTAINER_RESTART="$value" ;;
+    UPGRADE) UPGRADE="$value" ;;
+    REBOOT) REBOOT="$value" ;;
+  esac
+done < "$d/settings"
+case "$USER_NAME" in ""|-*|*[!a-z0-9_-]*) echo "root-setup: no usable account name" >&2; exit 1 ;; esac
+case "$UNITS" in *[!A-Za-z0-9:_.@\ -]*) echo "root-setup: a unit name it cannot use" >&2; exit 1 ;; esac
+id "$USER_NAME" >/dev/null 2>&1 || { echo "root-setup: there is no account $USER_NAME here" >&2; exit 1; }
+
+if [ "$MODE" = "undo" ]; then
+  systemctl disable --now nadi-containers.service >/dev/null 2>&1 || true
+  for f in nadi-upgrade.service nadi-containers.service nadi-docker-restart@.service; do
+    rm -f -- "${UNITS_DIR:?}/${f:?}"
+  done
+  rm -f -- "${RULE:?}"
+  rm -rf -- "${LIB:?}" /var/lib/nadi /run/nadi
+  systemctl daemon-reload
+  systemctl reset-failed 'nadi-*' >/dev/null 2>&1 || true
+  ok "the units, the programs in $LIB and the polkit rule are removed"
+  ok "/var/lib/nadi and /run/nadi are removed"
+  exit 0
+fi
+
+# /run/nadi is read through the primary group of Nadi's account: the unit gets that group in
+# place of @NADI_GROUP@. Nothing is installed while the placeholder would survive.
+if [ -f "$d/files/nadi-containers.service" ]; then
+  GROUP_NAME="$(id -gn "$USER_NAME" 2>/dev/null || true)"
+  case "$GROUP_NAME" in
+    ""|-*|*[!a-z0-9_-]*) echo "root-setup: the primary group of $USER_NAME ($GROUP_NAME) is not a name it can use" >&2; exit 1 ;;
+  esac
+  sed "s/@NADI_GROUP@/$GROUP_NAME/g" "$d/files/nadi-containers.service" > "$d/nadi-containers.service"
+  if grep -q '@NADI_GROUP@' "$d/nadi-containers.service" || ! grep -qx "Group=$GROUP_NAME" "$d/nadi-containers.service"; then
+    echo "root-setup: nadi-containers.service still has @NADI_GROUP@ in it. Nothing was installed." >&2
+    exit 1
+  fi
+fi
+
+install -d -o root -g root -m 0755 "$LIB"
+for f in nadi-upgrade.py nadi-containers.py; do
+  if [ -f "$d/files/$f" ]; then
+    install -o root -g root -m 0755 "$d/files/$f" "$LIB/$f"; ok "$LIB/$f"
+  else
+    rm -f -- "${LIB:?}/${f:?}"
+  fi
+done
+for f in nadi-upgrade.service nadi-containers.service nadi-docker-restart@.service; do
+  src="$d/files/$f"
+  [ "$f" = "nadi-containers.service" ] && src="$d/nadi-containers.service"
+  if [ -f "$d/files/$f" ]; then
+    install -o root -g root -m 0644 "$src" "$UNITS_DIR/$f"; ok "$UNITS_DIR/$f"
+  else
+    rm -f -- "${UNITS_DIR:?}/${f:?}"
+  fi
+done
+if [ -f "$d/files/nadi-containers.service" ]; then
+  ok "/run/nadi is read through the group $GROUP_NAME, the primary group of $USER_NAME"
+fi
+
+# The rule goes in under another name and is then renamed over the old one, so polkit never
+# reads half of it. Its SHA-256 goes beside the programs, where anyone may read it: a normal
+# deploy compares it with the rule the settings ask for.
+if [ -f "$d/50-nadi.rules" ]; then
+  install -d -o root -g root -m 0755 /etc/polkit-1/rules.d
+  install -o root -g root -m 0644 "$d/50-nadi.rules" "$RULE.new"
+  mv -f -- "$RULE.new" "$RULE"; ok "$RULE"
+  granted="$(sha256sum < "$d/50-nadi.rules")"
+  granted="${granted%% *}"
+  case "$granted" in *[!0-9a-f]*|"") echo "root-setup: could not take the rule's SHA-256" >&2; exit 1 ;; esac
+else
+  rm -f -- "${RULE:?}"; ok "no polkit rule is needed: none of its settings is on"
+  granted="none"
+fi
+printf '%s\n' "$granted" > "$d/granted.sha256"
+install -o root -g root -m 0644 "$d/granted.sha256" "$LIB/granted.sha256.new"
+mv -f -- "$LIB/granted.sha256.new" "$LIB/granted.sha256"; ok "$LIB/granted.sha256"
+
+systemctl daemon-reload
+if [ "$CONTAINERS" = "on" ] && [ -f "$d/files/nadi-containers.service" ]; then
+  systemctl enable --quiet nadi-containers.service
+  systemctl restart nadi-containers.service
+  ok "nadi-containers.service is enabled and running"
+else
+  systemctl disable --now nadi-containers.service >/dev/null 2>&1 || true
+fi
+
+# The proof: polkit asked, for a process of Nadi's account, about each unit the rule names, and
+# about one it does not name. polkit reads a changed rule by itself within a moment.
+if ! command -v pkcheck >/dev/null 2>&1 || ! command -v setpriv >/dev/null 2>&1; then
+  note "pkcheck or setpriv is missing, so the rule could not be tried"
+  exit 0
+fi
+sleep 2
+setpriv --reuid="$USER_NAME" --regid="$(id -g "$USER_NAME")" --init-groups sleep 60 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+sleep 0.5
+may() {  # may <action> [unit verb]
+  if [ "$#" -gt 1 ]; then
+    pkcheck --action-id "$1" --process "$pid" --detail unit "$2" --detail verb "$3" >/dev/null 2>&1
+  else
+    pkcheck --action-id "$1" --process "$pid" >/dev/null 2>&1
+  fi
+}
+START=org.freedesktop.systemd1.manage-units
+for u in $UNITS; do
+  if may "$START" "$u" start; then ok "$USER_NAME may start $u"; else bad "$USER_NAME may not start $u"; fi
+  if may "$START" "$u" stop; then bad "$USER_NAME may stop $u, which the rule must not allow"; fi
+done
+if [ "$CONTAINER_RESTART" = "on" ]; then
+  if may "$START" "nadi-docker-restart@0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.service" start; then
+    ok "$USER_NAME may restart a container"
+  else
+    bad "$USER_NAME may not restart a container"
+  fi
+  if may "$START" "nadi-docker-restart@photo-db.service" start; then bad "a container's name, not its full id, is let through"; fi
+fi
+if may "$START" "ssh.service" start; then
+  bad "$USER_NAME may start ssh.service, which the rule must not allow"
+else
+  ok "$USER_NAME may not start another unit (tried ssh.service)"
+fi
+if [ "$REBOOT" = "on" ]; then
+  if may org.freedesktop.login1.reboot; then ok "$USER_NAME may restart the server"; else bad "$USER_NAME may not restart the server"; fi
+elif may org.freedesktop.login1.reboot; then
+  note "$USER_NAME may restart the server through another rule than Nadi's"
+fi
+[ "$FAILED" -eq 0 ] || exit 1
+SH
+
+# The command that runs as root on the server: <package> <its SHA-256>. It copies the package
+# where only root can write, checks it, unpacks it there and runs its install.sh. The package is
+# opened without following a link, and only a plain file of at most 8 MB is read: a link, a
+# pipe or a device is refused before its SHA-256 is even looked at.
+IFS= read -r -d '' ROOT_SUDO_SH <<'SH' || true
+set -eu
+umask 077
+d="$(mktemp -d)"
+trap 'rm -rf -- "${d:?}"' EXIT
+python3 -I -c '
+import hashlib, os, stat, sys
+src, sha, dst = sys.argv[1:4]
+most = 8 * 1024 * 1024
+try:
+    fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+except OSError as exc:
+    sys.exit("The package on the server could not be opened (%s). Nothing was installed." % exc.strerror)
+try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        sys.exit("The package on the server is not a plain file. Nothing was installed.")
+    if st.st_size > most:
+        sys.exit("The package on the server is too big. Nothing was installed.")
+    chunks, size = [], 0
+    while size <= most:
+        chunk = os.read(fd, 1 << 16)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+finally:
+    os.close(fd)
+data = b"".join(chunks)
+if len(data) > most:
+    sys.exit("The package on the server is too big. Nothing was installed.")
+if hashlib.sha256(data).hexdigest() != sha:
+    sys.exit("The package changed on the server after it was sent. Nothing was installed.")
+with open(dst, "xb") as fh:
+    fh.write(data)
+' "$1" "$2" "$d/package.tar"
+mkdir "$d/x"
+tar -xf "$d/package.tar" -C "$d/x" --no-same-owner --no-same-permissions
+bash "$d/x/install.sh" "$d/x"
+SH
+
+# How the root part is started on the server: sudo by its full path, then a clean environment
+# with a PATH of root's own folders, then bash by its full path.
+ROOT_LAUNCH="/usr/bin/sudo -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 /bin/bash -c"
+
+cmd_root_setup() {  # cmd_root_setup install|undo
+  local mode="$1" who="" user="" home="" tmp="" out="" key value sha="" units="" containers="" upgrade="" reboot=""
+  local package="" remote="" f rc=0
+  step "Root setup on $SSH_HOST ($mode)"
+  who="$(on_server 'printf "%s\n%s\n" "$(id -un)" "$HOME"')" || die "Cannot reach $SSH_HOST over ssh. Nothing was changed."
+  user="$(printf '%s\n' "$who" | sed -n 1p)"
+  home="$(printf '%s\n' "$who" | sed -n 2p)"
+  case "$user" in ""|-*|*[!a-z0-9_-]*) die "The account on the server ($user) is not a name root-setup can use." ;; esac
+  case "$home" in /*) ;; *) die "The home folder on the server ($home) is not a full path." ;; esac
+  case "$home" in *[!A-Za-z0-9_./-]*) die "The home folder on the server ($home) has characters root-setup does not use." ;; esac
+
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/nadi-root.XXXXXX")"
+  printf '%s' "$ROOT_INSTALL_SH" > "$tmp/install.sh"
+  if ! out="$(ROOT_FILES="$ROOT_FILES" python3 -c "$ROOT_PY" "$CONFIG" "$HERE/backend" "$user" "$mode" "$tmp" "$HERE")"; then
+    rm -rf -- "${tmp:?}"
+    die "The package could not be made (the reason is on the line above). Nothing was changed."
+  fi
+  while IFS='=' read -r key value; do
+    case "$key" in
+      SHA) sha="$value" ;;
+      UNITS) units="$value" ;;
+      CONTAINERS) containers="$value" ;;
+      UPGRADE) upgrade="$value" ;;
+      REBOOT) reboot="$value" ;;
+    esac
+  done <<EOF
+$out
+EOF
+  case "$sha" in *[!0-9a-f]*|"") rm -rf -- "${tmp:?}"; die "The package has no checksum. Nothing was changed." ;; esac
+
+  if [ "$mode" = "install" ]; then
+    say "  For the account $user. From the settings:"
+    say "    system units it may start:  ${units:-none}"
+    say "    containers:                 $containers"
+    say "    Install updates:            $upgrade"
+    say "    Restart the server:         $reboot"
+    for f in $ROOT_FILES; do
+      if [ ! -f "$tmp/bundle/files/$f" ]; then note "root/$f is not beside this script: it is not installed"; fi
+    done
+  else
+    say "  Removes the root helper of the account $user: the units, the programs, the polkit rule,"
+    say "  /var/lib/nadi and /run/nadi."
+  fi
+  step "Every file, as it will run as root"
+  for f in "$tmp/bundle/settings" "$tmp/bundle/50-nadi.rules" "$tmp/bundle/files/"* "$tmp/bundle/install.sh"; do
+    [ -f "$f" ] || continue
+    say ""
+    say "----- ${f#"$tmp/bundle/"}"
+    cat "$f"
+  done
+
+  # The script travels as base64, which any login shell passes on untouched, and is turned back
+  # into text on the server before sudo starts. The package's path has only plain characters.
+  package="$home/$REMOTE_DIR/nadi-root-setup.tar"
+  remote="$ROOT_LAUNCH \"\$(printf '%s' $(printf '%s' "$ROOT_SUDO_SH" | base64 | tr -d '\n') | /usr/bin/base64 -d)\" nadi-root-setup $package $sha"
+  step "The one command that runs as root"
+  say "  $ROOT_LAUNCH \"<the script below>\" nadi-root-setup $package $sha"
+  say ""
+  printf '%s' "$ROOT_SUDO_SH" | sed 's/^/    /'
+  say ""
+  say "  It runs on $SSH_HOST now. Type your password there when sudo asks for it."
+
+  # Like the settings file in a deploy: written under another name, then moved into place.
+  if ! ssh "${SSH_OPTS[@]}" "$SSH_HOST" \
+      "mkdir -p $REMOTE_DIR && umask 077 && cat > $REMOTE_DIR/nadi-root-setup.tar.new && mv -f $REMOTE_DIR/nadi-root-setup.tar.new $REMOTE_DIR/nadi-root-setup.tar" \
+      < "$tmp/nadi-root-setup.tar"; then
+    rm -rf -- "${tmp:?}"
+    die "Could not copy the package to $SSH_HOST. Nothing was changed."
+  fi
+  rm -rf -- "${tmp:?}"
+  ssh -t "${SSH_OPTS[@]}" "$SSH_HOST" "$remote" || rc=$?
+  on_server 'rm -f -- "${HOME:?}/${1:?}/nadi-root-setup.tar"' "$REMOTE_DIR" || true
+  if [ "$rc" -ne 0 ]; then die "The root setup did not finish (exit $rc). The lines above say where it stopped."; fi
+  if [ "$mode" = "install" ]; then
+    step "The root helper is installed"
+    say "  Run it again after you change [actions.machine], [containers] or a job's run = true."
+    say "  ./deploy.sh root-setup undo  removes it."
+  else
+    step "The root helper is removed"
+  fi
+}
+
+# ---------------------------------------------------------------- does the server allow what the settings ask?
+
+# The rule the settings ask for, for the account <user>: its SHA-256, or "none" when no rule is
+# needed. The same text root-setup would install (backend/nadi/machine.py polkit_rules).
+IFS= read -r -d '' GRANTED_PY <<'PY' || true
+import hashlib
+import sys
+
+config_path, backend, user = sys.argv[1:4]
+sys.dont_write_bytecode = True
+sys.path.insert(0, backend)
+from nadi import config, machine
+
+rules = machine.polkit_rules(user, config.read_file(config_path)["watch"])
+print(hashlib.sha256(rules.encode("utf-8")).hexdigest() if rules else "none")
+PY
+
+GRANTED_FILE=/usr/local/lib/nadi/granted.sha256
+
+# A normal deploy never uses sudo, but it can read what root-setup left: the SHA-256 of the rule
+# it installed. When the settings now ask for another rule, the server still allows the old one
+# until root-setup runs again, and this says so. A remark, never a failure.
+check_granted() {
+  local got="" user="" have="" want=""
+  got="$(on_server 'id -un; if [ -r "$1" ]; then head -c 80 -- "$1"; echo; else echo missing; fi' "$GRANTED_FILE")" || got=""
+  user="$(printf '%s\n' "$got" | sed -n 1p)"
+  have="$(printf '%s\n' "$got" | sed -n 2p)"
+  case "$user" in ""|-*|*[!a-z0-9_-]*) return 0 ;; esac          # could not ask: the checks above say why
+  if [ "$have" = "missing" ]; then
+    if [ "$ROOT_ON" = "1" ]; then
+      note "the settings ask for buttons or containers that need the root helper, and it is not installed"
+      hint "Run  ./deploy.sh root-setup  once (it shows everything first, and asks for your password on the server)."
+    fi
+    return 0
+  fi
+  if ! want="$(python3 -c "$GRANTED_PY" "$CONFIG" "$BACKEND_DIR" "$user" 2>/dev/null)" || [ -z "$want" ]; then
+    note "could not tell whether the server's polkit rule matches the settings"
+    return 0
+  fi
+  if [ "$have" = "$want" ]; then
+    if [ "$want" != "none" ]; then ok "the server allows exactly what the settings ask for (root-setup is up to date)"; fi
+    return 0
+  fi
+  if [ "$want" = "none" ]; then
+    note "the server still allows what an older settings file asked for (Run now, Install updates, Restart"
+    note "the server or Restart on a container), though these settings switch it off; run ./deploy.sh root-setup"
+  else
+    note "the server still allows what root-setup installed before, not what these settings ask for;"
+    note "run ./deploy.sh root-setup"
+  fi
+  hint "Until then the polkit rule on the server is the old one. root-setup shows the new one before it asks for your password."
+}
+
 usage() {
-  sed -n '2,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 main() {
@@ -977,7 +1429,9 @@ main() {
   SKIP_TESTS=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      deploy|status|logs|undo) cmd="$1" ;;
+      deploy|status|logs|root-setup) cmd="$1" ;;
+      undo)
+        if [ "$cmd" = "root-setup" ]; then cmd="root-undo"; else cmd="undo"; fi ;;
       --skip-tests)            SKIP_TESTS=1 ;;
       --config)
         [ "$#" -ge 2 ] || die "--config needs the path of your settings file."
@@ -994,6 +1448,8 @@ main() {
     status) cmd_status ;;
     logs)   cmd_logs ;;
     undo)   cmd_undo ;;
+    root-setup) cmd_root_setup install ;;
+    root-undo)  cmd_root_setup undo ;;
   esac
 }
 

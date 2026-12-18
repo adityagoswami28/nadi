@@ -81,3 +81,29 @@ export function changed(el, data) {
   el.__sig = sig;
   return true;
 }
+
+/** Copy a text. True only when it truly reached the clipboard. `host` holds the stand-in box of the
+ *  old way: inside an open dialog it must be the dialog, since everything outside it is out of reach. */
+export async function copyText(words, host = document.body) {
+  // navigator.clipboard is only there on https; Nadi is often read over plain http
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(words); return true; } catch { /* not allowed: try the old way */ }
+  }
+  const held = document.activeElement;
+  const box = h("textarea", { class: "sr-only", readonly: true, "aria-hidden": "true", tabindex: "-1" });
+  box.value = words;
+  host.append(box);
+  let wrote = false;
+  const onCopy = (e) => { e.clipboardData?.setData("text/plain", words); wrote = !!e.clipboardData; e.preventDefault(); };
+  document.addEventListener("copy", onCopy);
+  try {
+    box.focus({ preventScroll: true });
+    box.select();
+    return document.execCommand("copy") && wrote;
+  } catch { return false; }
+  finally {
+    document.removeEventListener("copy", onCopy);
+    box.remove();
+    held?.focus?.({ preventScroll: true });
+  }
+}

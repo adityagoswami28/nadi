@@ -5,8 +5,14 @@
 //
 // It also remembers, for as long as the page is open, how each asking went, so the note can
 // show "calling", the thread or the server's sentence even after it was closed and opened again.
+//
+// The past cannot be pressed. While Rewind shows a moment, every pressable action (each carries
+// `data-act`) is hidden, a press on one is stopped before it reaches its handler (rewind.js), and
+// postAction refuses to send anything at all: no request leaves the page. ("See the logs",
+// data-act="logs", reads and stays: it opens the lines up to the minute shown.)
 
 import { isNum } from "./format.js";
+import { past } from "./store.js";
 
 const listeners = new Set();
 
@@ -23,8 +29,8 @@ const text = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
 
 // ---------------------------------------------------------------- who is asking
 
-/** What GET /api/me said: { can_act, name, device, why }. can_act is false until it answers. */
-export const me = { can_act: false, name: null, device: null, why: null };
+/** What GET /api/me said: { can_act, may_read_logs, name, device, why }. Both are false until it answers. */
+export const me = { can_act: false, may_read_logs: false, name: null, device: null, why: null };
 
 const ME_FRESH_MS = 5 * 60 * 1000;      // the server gives one device the same answer for 5 minutes
 let meKnown = false;                    // has the server answered at all?
@@ -41,7 +47,7 @@ export function askWho() {
       if (!res.ok) return;
       const d = await res.json();
       meKnown = true;
-      const next = { can_act: d?.can_act === true, name: text(d?.name), device: text(d?.device), why: text(d?.why) };
+      const next = { can_act: d?.can_act === true, may_read_logs: d?.may_read_logs === true, name: text(d?.name), device: text(d?.device), why: text(d?.why) };
       if (JSON.stringify(next) === JSON.stringify(me)) return;
       Object.assign(me, next);
       tell();
@@ -77,6 +83,9 @@ export function threadOf(t) {
   return { link: safeLink(t.link), ts: isNum(t.ts) ? t.ts : null };
 }
 
+/** What a press says while the page shows the past (it is never sent). */
+export const PAST_SAY = "This is the past. Go back to now to do this.";
+
 const SAY = {
   403: "This device is not allowed to ask an agent.",
   404: "That is no longer showing. It may have mended itself.",
@@ -107,6 +116,7 @@ export function forgetAsks(liveKeys) {
  * It never rejects. The server waits 20 seconds at most; a little longer and we stop listening.
  */
 export async function postAction(path, payload, waitMs = 30000) {
+  if (past.on) return { status: 0, ok: false, body: { ok: false, error: "rewound", say: PAST_SAY } };
   const ctl = typeof AbortController === "function" ? new AbortController() : null;
   const timer = setTimeout(() => ctl?.abort(), waitMs);
   try {
@@ -149,6 +159,7 @@ async function send(key) {
  */
 export function askAgent(issueKey) {
   const key = text(issueKey);
+  if (past.on) return Promise.resolve({ ok: false, error: "rewound", say: PAST_SAY });
   if (!key) return Promise.resolve({ ok: false, error: "bad-request", say: SAY.other });
   const running = calls.get(key);
   if (running) return running;
@@ -191,7 +202,7 @@ export function forgetServiceFailure(key) {
 
 /** The services of a reading, with what the server just answered laid over one that does not show it yet. */
 export function withServiceHolds(list) {
-  if (!svcHolds.size) return list;
+  if (!svcHolds.size || past.on) return list;          // a press of now never draws over the past
   return list.map((svc) => {
     const hold = svcHolds.get(svc.key);
     if (!hold) return svc;
@@ -205,7 +216,7 @@ export function withServiceHolds(list) {
 
 /** Start, stop or restart one watched service. A press while one is under way does nothing. */
 export async function actOnService(key, verb) {
-  if (svcActs.get(key)?.phase === "working") return;
+  if (past.on || svcActs.get(key)?.phase === "working") return;
   svcActs.set(key, { phase: "working", verb, say: null });
   tell();
   const res = await postAction("/api/act/service", { service: key, do: verb }, 40000);

@@ -26,6 +26,7 @@ HOLD_S = 120           # "held 2 min"
 # nothing. So crit needs 10 seconds in a row. Set this to 0 for the literal rule.
 CPU_CRIT_HOLD_S = 10
 BOOT_GRACE_S = 120     # right after a boot, services are still starting
+CONTAINERS_KEEP_S = 600  # container issues are kept this long while the helper's file is not fresh
 
 # watch, warn, crit
 CPU_TEMP = (80.0, 90.0, 97.0)
@@ -275,6 +276,81 @@ def _job_next(job, now, failed):
     if failed:
         return "%s If %s goes well, this clears by itself." % (first, run), True
     return "%s This clears when %s finishes." % (first, run), True
+
+
+def _container_issue(item):
+    """The issue for a container containers.py judged as trouble (`ok` false): the arguments of
+    `add`. Its policy says it should run, and it does not, or it keeps restarting."""
+    name = item.get("name")
+    st = item.get("state")
+    tries = _times(item.get("restarts")) if _num(item.get("restarts")) and item["restarts"] >= 1 else None
+    if st == "running":
+        detail = "it restarted 3 times or more in the last 10 minutes"
+        title = "%s keeps restarting" % name
+        say = "%s, a container, keeps restarting." % name
+        then, heals = ("Docker starts it again by itself each time, and each time it stops again. "
+                       "It stays this way until someone looks."), False
+    else:
+        title = "%s is not running" % name
+        say = "%s, a container, is not running." % name
+        if st == "restarting":
+            detail = "Docker is starting it again" + (", %s so far" % tries if tries else "")
+            then, heals = "Docker keeps starting it again by itself. This clears as soon as it stays up.", True
+        elif st == "paused":
+            detail = "it is paused"
+            then, heals = "It stays paused until someone resumes it.", False
+        elif st == "created":
+            detail = "it was made but never started"
+            then, heals = "It stays this way until someone starts it.", False
+        else:
+            detail = "it has ended" if st in ("exited", "dead") else "it is %s" % st
+            then, heals = ("Docker did not start it again: it was stopped by hand, or Docker gave up. "
+                           "It stays down until someone starts it."), False
+    return {"key": "container.%s" % name, "level": "warn", "title": title, "detail": detail, "say": say,
+            "kind": "container",
+            "event": (title, detail[:1].upper() + detail[1:] + "."),
+            "clear": ("%s is back" % name, "It is running steadily again."),
+            "appear_s": 0, "clear_s": 0, "next": then, "self_heals": heals}
+
+
+def _containers(cont, state, settled, blind, quiet, add, now):
+    """Container issues. Judged only from a fresh file (`state` "ok"). While the root helper's
+    file is old, unreadable or says Docker is down, no new issue starts and the ones that were
+    showing stay as they were (`state["containers"]` keeps them), for 10 minutes. Then, or at
+    once when the file is missing (the helper is gone), they are dropped without a line: Nadi
+    cannot tell whether they are mended, so it says nothing either way (`quiet`)."""
+    shown = state.setdefault("containers", {})
+    word = cont.get("state")
+    if word in (None, "off"):
+        shown.clear()
+        state.pop("containers_blind", None)
+        return
+    if word == "ok":
+        state.pop("containers_blind", None)
+    else:
+        began = state.get("containers_blind")
+        if not _num(began) or began > now:
+            began = state["containers_blind"] = now
+        if word == "missing" or now - began > CONTAINERS_KEEP_S:
+            # still nothing new is judged, and nothing is "back"; what was showing ends quietly
+            blind.add("container.")
+            quiet.update(shown)
+            for key in shown:
+                state.get("since", {}).pop(key, None)
+            shown.clear()
+            return
+    if word != "ok" or not settled:
+        blind.add("container.")
+        for args in shown.values():
+            add(**args)
+        return
+    shown.clear()
+    for item in cont.get("items") or []:
+        if item.get("ok") is not False or not isinstance(item.get("name"), str):
+            continue
+        args = _container_issue(item)
+        shown[args["key"]] = args
+        add(**args)
 
 
 def _held(hold, name, cond, now, secs=HOLD_S):
@@ -579,6 +655,9 @@ def evaluate(snap, state, now, max_age_h=None, marks=None):
                 "%s, a network folder, cannot be opened." % label, "share",
                 clear=("%s can be opened again" % label, "This network folder is ready again."),
                 appear_s=0, clear_s=0, next=then, self_heals=heals)
+
+    # ---- Docker's containers (API.md "Containers")
+    _containers(snap.get("containers") or {}, state, settled, blind, quiet, add, now)
 
     # ---- internet, unreachable for 2 minutes
     ping = (snap.get("net") or {}).get("ping") or {}

@@ -614,13 +614,489 @@ class WhatTravelsTests(DeployCase):
                          ["*.pyc", ".DS_Store", "__pycache__", "tests/"])
 
     def test_the_script_never_runs_sudo_or_changes_serve(self):
-        for line in script_text().splitlines():
+        # root-setup is the one command that runs sudo, after it showed the command; RootSetupTests has it.
+        text = script_text()
+        start, end = text.index("# ---------------------------------------------------------------- root-setup"), \
+            text.index("usage() {")
+        self.assertIn('ROOT_LAUNCH="/usr/bin/sudo -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin', text[start:end])
+        for line in (text[:start] + text[end:]).splitlines():
             code = line.split("#", 1)[0] if line.lstrip().startswith("#") else line
             words = code.strip()
             if not words or words.startswith(("say ", "hint ", "note ", "bad", "ok ", "printf ", "more ")):
                 continue                                    # printed for the person, not run
             self.assertNotRegex(words, r"(^|[;&|(]\s*)sudo\b", line)
             self.assertNotRegex(words, r"tailscale (serve|funnel) (?!status)", line)
+
+
+ROOT_SETTINGS = BASE + """
+[[jobs]]
+key = "backup"
+label = "Nightly backup"
+unit = "backup"
+scope = "system"
+run = true
+
+[[jobs]]
+key = "notes"
+label = "Notes backup"
+unit = "notes-backup"
+scope = "user"
+run = true
+
+[actions]
+allow = ["you@example.com"]
+
+[actions.machine]
+upgrade = true
+restart = true
+
+[containers]
+restart = true
+"""
+
+
+def section(name, end="SH"):
+    """One of the programs deploy.sh keeps in a heredoc, by its variable's name."""
+    found = re.search(r"%s <<'%s' \|\| true\n(.*?)\n%s\n" % (name, end, end), script_text(), re.S)
+    assert found, name
+    return found.group(1) + "\n"
+
+
+class RootSetupTests(ShellCase):
+    """`./deploy.sh root-setup` and `root-setup undo`, with ssh and sudo stood in: the package is
+    made, shown and sent, and the one sudo command is the one the person sees."""
+
+    SERVER = r"""
+ssh() {
+  local a t=0 last=""
+  for a in "$@"; do if [ "$a" = "-t" ]; then t=1; fi; last="$a"; done
+  if [ "$t" = 1 ]; then printf '%s' "$last" > "$FAKE/sudo-command"; return "${SUDO_RC:-0}"; fi
+  cat > "$FAKE/uploaded.tar"; printf '%s' "$last" > "$FAKE/upload-command"
+}
+on_server() {
+  case "$1" in
+    *"id -un"*) printf 'asha\n/home/asha\n' ;;
+    *nadi-root-setup.tar*) printf '%s\n' "$*" >> "$FAKE/cleanup" ;;
+    *) echo "unexpected on_server: $1" >&2; return 1 ;;
+  esac
+}
+HERE="@REPO@"
+"""
+
+    def setup_run(self, mode="install", settings=ROOT_SETTINGS, expect=0, **env):
+        return self.run_shell(self.SERVER.replace("@REPO@", REPO) + "cmd_root_setup " + mode, settings, expect=expect, **env)
+
+    def got(self, name):
+        with open(os.path.join(self.fake, name), "rb") as fh:
+            return fh.read()
+
+    def members(self):
+        import tarfile, io
+        with tarfile.open(fileobj=io.BytesIO(self.got("uploaded.tar"))) as tar:
+            return {m.name: tar.extractfile(m).read().decode() for m in tar.getmembers()}
+
+    def test_everything_is_shown_then_sent_then_run_with_one_sudo(self):
+        import base64, hashlib
+        out = self.setup_run()
+        self.assertIn("system units it may start:  backup.service nadi-upgrade.service", out)
+        files = self.members()
+        for name in ("settings", "50-nadi.rules", "install.sh", "files/nadi-upgrade.py", "files/nadi-upgrade.service"):
+            self.assertIn(name, files)
+            self.assertIn("----- " + name, out)                       # shown before it is sent
+            self.assertIn(files[name].strip().splitlines()[-1], out)
+        self.assertIn('subject.user !== "asha"', files["50-nadi.rules"])
+        self.assertIn("USER=asha\nMODE=install\n", files["settings"])
+        self.assertEqual(files["install.sh"], section("ROOT_INSTALL_SH"))
+        command = self.got("sudo-command").decode()
+        sha = hashlib.sha256(self.got("uploaded.tar")).hexdigest()
+        # sudo by its full path; the root part with a clean environment, a fixed PATH and bash by its full path
+        self.assertTrue(command.startswith('/usr/bin/sudo -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin '
+                                           'LC_ALL=C.UTF-8 /bin/bash -c "$(printf \'%s\' '), command)
+        self.assertTrue(command.endswith(" | /usr/bin/base64 -d)\" nadi-root-setup /home/asha/nadi/nadi-root-setup.tar "
+                                         + sha))
+        script = base64.b64decode(command.split("printf '%s' ", 1)[1].split(" ", 1)[0]).decode()
+        self.assertEqual(script, section("ROOT_SUDO_SH"))
+        self.assertIn("nadi-root-setup /home/asha/nadi/nadi-root-setup.tar " + sha, out)  # the person sees it
+        self.assertIn(script.splitlines()[-1], out)
+        self.assertIn("mv -f nadi/nadi-root-setup.tar.new nadi/nadi-root-setup.tar", self.got("upload-command").decode())
+        self.assertIn("nadi-root-setup.tar", self.got("cleanup").decode())  # removed again afterwards
+        self.assertIn("== The root helper is installed", out)
+
+    def test_the_rule_sent_is_the_rule_a_deploy_compares_with(self):
+        """install.sh writes the SHA-256 of the rule it installs; a deploy works out the SHA-256 of
+        the rule its settings ask for. For the same settings they are the same."""
+        import hashlib
+        self.setup_run()
+        sent = hashlib.sha256(self.members()["50-nadi.rules"].encode()).hexdigest()
+        done = subprocess.run([sys.executable, "-c", section("GRANTED_PY", "PY"), self.write(ROOT_SETTINGS),
+                               BACKEND, "asha"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.stdout.strip(), sent, done.stderr)
+        done = subprocess.run([sys.executable, "-c", section("GRANTED_PY", "PY"), self.write(BASE), BACKEND, "asha"],
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.stdout.strip(), "none", done.stderr)
+
+    def test_the_package_is_the_same_each_time(self):
+        self.setup_run()
+        first = self.got("uploaded.tar")
+        self.setup_run()
+        self.assertEqual(self.got("uploaded.tar"), first)
+
+    def test_undo_sends_no_program_but_the_remover(self):
+        out = self.setup_run("undo")
+        self.assertEqual(sorted(self.members()), ["install.sh", "settings"])
+        self.assertIn("MODE=undo", self.members()["settings"])
+        self.assertIn("== The root helper is removed", out)
+
+    def test_nothing_on_needs_no_rule(self):
+        self.setup_run(settings=BASE)
+        self.assertNotIn("50-nadi.rules", self.members())
+
+    def test_a_refused_password_stops_it(self):
+        out = self.setup_run(expect=1, SUDO_RC=1)
+        self.assertIn("The root setup did not finish", out)
+        self.assertIn("nadi-root-setup.tar", self.got("cleanup").decode())
+
+    def test_a_missing_helper_file_is_said(self):
+        out = self.setup_run()
+        for name in ("nadi-containers.py", "nadi-containers.service", "nadi-docker-restart@.service"):
+            if not os.path.isfile(os.path.join(REPO, "root", name)):
+                self.assertIn("root/%s is not beside this script" % name, out)
+
+
+class GrantedCheckTests(ShellCase):
+    """A normal deploy compares the rule its settings ask for with the SHA-256 root-setup left on
+    the server (/usr/local/lib/nadi/granted.sha256), without sudo, and says when they differ."""
+
+    def granted(self, answer, settings=ROOT_SETTINGS):
+        stub = ("on_server() {\n  case \"$1\" in *\"id -un\"*) printf '%s' \"$GRANTED_ANSWER\" ;; "
+                "*) echo \"unexpected on_server: $1\" >&2; return 1 ;; esac\n}\n")
+        return self.run_shell(stub + "check_granted", settings, GRANTED_ANSWER=answer)
+
+    def want(self, settings=ROOT_SETTINGS):
+        import hashlib
+        from nadi import config, machine
+        rule = machine.polkit_rules("asha", config.read_file(self.write(settings, "want.toml"))["watch"])
+        return hashlib.sha256(rule.encode()).hexdigest() if rule else "none"
+
+    def test_the_same_rule_is_said_once(self):
+        out = self.granted("asha\n%s\n" % self.want())
+        self.assertIn("the server allows exactly what the settings ask for", out)
+        self.assertNotIn("!", out.replace("FAILED", ""))
+
+    def test_another_rule_is_a_clear_warning(self):
+        out = self.granted("asha\n%s\n" % ("0" * 64))
+        self.assertIn("the server still allows what root-setup installed before, not what these settings ask for;", out)
+        self.assertIn("run ./deploy.sh root-setup", out)
+        self.assertIn("FAILED=0", out)                          # a remark, never a failure
+
+    def test_switched_off_since_is_a_warning_too(self):
+        out = self.granted("asha\n%s\n" % self.want(), settings=BASE)
+        self.assertIn("the server still allows what an older settings file asked for", out)
+        out = self.granted("asha\nnone\n", settings=BASE)
+        self.assertNotIn("still allows", out)
+        self.assertNotIn("root-setup", out)
+
+    def test_missing_with_a_root_setting_on_gives_the_hint(self):
+        out = self.granted("asha\nmissing\n")
+        self.assertIn("need the root helper, and it is not installed", out)
+        self.assertIn("./deploy.sh root-setup", out)
+        out = self.granted("asha\nmissing\n", settings=BASE)       # nothing that needs it
+        self.assertNotIn("root-setup", out)
+        containers_only = BASE + "\n[containers]\n"
+        out = self.granted("asha\nmissing\n", settings=containers_only)
+        self.assertIn("need the root helper, and it is not installed", out)
+
+    def test_a_server_that_does_not_answer_says_nothing_here(self):
+        out = self.granted("")
+        self.assertNotIn("root-setup", out)
+
+    def test_the_server_is_only_read(self):
+        text = section("GRANTED_PY", "PY")
+        self.assertNotIn("sudo", text)
+        body = script_text()[script_text().index("check_granted() {"):script_text().index("usage() {")]
+        self.assertNotRegex(body, r"(^|[;&|(]\s*)sudo\b")
+        self.assertIn("check_granted", script_text()[script_text().index("step_verify() {"):
+                                                     script_text().index("cmd_deploy() {")])
+
+
+class RootCommandTests(DeployCase):
+    """The sudo command's own script: it runs the package only when it is what was shown."""
+
+    def setUp(self):
+        super().setUp()
+        self.bin = os.path.join(self.tmp, "bin")
+        os.makedirs(self.bin)
+        for name in ("mktemp", "cp", "mkdir", "tar", "rm", "bash", "cat", "printf"):
+            found = shutil.which(name)
+            if found:
+                os.symlink(found, os.path.join(self.bin, name))
+        os.symlink(sys.executable, os.path.join(self.bin, "python3"))
+        with open(os.path.join(self.bin, "sha256sum"), "w") as fh:      # GNU's `sha256sum -c --quiet -`
+            fh.write("#!%s\nimport hashlib, sys\nsha, path = sys.stdin.read().split()\n"
+                     "sys.exit(0 if hashlib.sha256(open(path, 'rb').read()).hexdigest() == sha else 1)\n"
+                     % sys.executable)
+        os.chmod(os.path.join(self.bin, "sha256sum"), 0o755)
+        import tarfile
+        pack = os.path.join(self.tmp, "package")
+        os.makedirs(pack)
+        with open(os.path.join(pack, "install.sh"), "w") as fh:
+            fh.write('echo "installed from $1"\n')
+        self.tar = os.path.join(self.tmp, "p.tar")
+        with tarfile.open(self.tar, "w") as tar:
+            tar.add(os.path.join(pack, "install.sh"), "install.sh")
+
+    def run_it(self, sha):
+        return subprocess.run([shutil.which("bash"), "-c", section("ROOT_SUDO_SH"), "nadi-root-setup", self.tar, sha],
+                              capture_output=True, text=True, timeout=30, env={"PATH": self.bin})
+
+    def test_the_package_shown_is_the_package_run(self):
+        import hashlib
+        with open(self.tar, "rb") as fh:
+            sha = hashlib.sha256(fh.read()).hexdigest()
+        done = self.run_it(sha)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("installed from", done.stdout)
+
+    def test_a_package_changed_after_it_was_shown_is_not_run(self):
+        done = self.run_it("0" * 64)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("The package changed on the server after it was sent. Nothing was installed.", done.stderr)
+        self.assertNotIn("installed from", done.stdout)
+
+    def sha(self):
+        import hashlib
+        with open(self.tar, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+
+    def test_a_link_is_not_followed_even_to_the_package_shown(self):
+        """Root opens the package without following a link: a link is refused before its SHA-256
+        is looked at, even when it points at the very package that was shown."""
+        sha = self.sha()
+        real = self.tar + ".real"
+        os.rename(self.tar, real)
+        os.symlink(real, self.tar)
+        done = self.run_it(sha)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("could not be opened", done.stderr)
+        self.assertNotIn("installed from", done.stdout)
+
+    def test_only_a_plain_file_is_read(self):
+        sha = self.sha()
+        os.remove(self.tar)
+        os.mkfifo(self.tar)                         # a pipe nobody writes to: reading it would wait for ever
+        done = self.run_it(sha)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("is not a plain file", done.stderr)
+        os.remove(self.tar)
+        os.mkdir(self.tar)
+        done = self.run_it(sha)
+        self.assertEqual(done.returncode, 1)
+        self.assertNotIn("installed from", done.stdout)
+
+    def test_a_second_name_for_the_file_is_refused(self):
+        sha = self.sha()
+        os.link(self.tar, self.tar + ".other")
+        done = self.run_it(sha)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("is not a plain file", done.stderr)
+
+    def test_a_package_too_big_is_not_read(self):
+        with open(self.tar, "ab") as fh:
+            fh.truncate(8 * 1024 * 1024 + 1)
+        done = self.run_it(self.sha())
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("too big", done.stderr)
+        self.assertNotIn("installed from", done.stdout)
+
+
+START = "org.freedesktop.systemd1.manage-units"
+
+
+class RootInstallTests(DeployCase):
+    """install.sh, the part that runs as root, with every command it runs stood in by one that
+    writes down how it was called. The polkit check answers from ALLOWED."""
+
+    LOGGER = '#!/bin/sh\necho "%s $*" >> "$LOG"\n'
+
+    def setUp(self):
+        super().setUp()
+        self.bin = os.path.join(self.tmp, "bin")
+        os.makedirs(self.bin)
+        self.log = os.path.join(self.tmp, "log")
+        open(self.log, "w").close()
+        for name in ("install", "rm", "mv", "systemctl", "groupadd", "usermod", "gpasswd", "groupdel", "touch",
+                     "sleep", "kill", "setpriv"):
+            self.program(name, self.LOGGER % name)
+        for name in ("tr", "grep", "cat", "sed"):
+            os.symlink(shutil.which(name), os.path.join(self.bin, name))
+        self.program("id", '#!/bin/sh\ncase "$1" in -nG) echo "asha adm";; -gn) echo "${PRIMARY-asha}";; '
+                           '-g|-u) echo 1000;; esac\n')
+        self.program("getent", '#!/bin/sh\nexit 0\n')
+        self.program("sha256sum", "#!%s\nimport hashlib, sys\n"
+                                  "print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest() + '  -')\n" % sys.executable)
+        self.program("pkcheck", '#!/bin/sh\necho "pkcheck $*" >> "$LOG"\n'
+                                'want="$2"; unit=""; verb=""\n'
+                                'while [ "$#" -gt 0 ]; do\n'
+                                '  [ "$1" = "--detail" ] && { [ "$2" = unit ] && unit="$3"; [ "$2" = verb ] && verb="$3"; }\n'
+                                '  shift\ndone\n'
+                                'for a in $ALLOWED; do [ "$a" = "$want:$unit:$verb" ] && exit 0; done\nexit 1\n')
+        self.pack = os.path.join(self.tmp, "pack")
+        os.makedirs(os.path.join(self.pack, "files"))
+        with open(os.path.join(self.pack, "install.sh"), "w") as fh:
+            fh.write(section("ROOT_INSTALL_SH"))
+
+    def program(self, name, text):
+        path = os.path.join(self.bin, name)
+        if os.path.lexists(path):
+            os.remove(path)                 # a link to the real program: never write through it
+        with open(path, "w") as fh:
+            fh.write(text)
+        os.chmod(path, 0o755)
+
+    def run_it(self, settings, files=(), rule=True, expect=0, **env):
+        with open(os.path.join(self.pack, "settings"), "w") as fh:
+            fh.write(settings)
+        for name in files:
+            source = os.path.join(REPO, "root", name)
+            with open(os.path.join(self.pack, "files", name), "w") as fh:
+                if os.path.isfile(source):
+                    with open(source) as real:
+                        fh.write(real.read())          # the real files: the group goes into the real unit
+        if rule:
+            with open(os.path.join(self.pack, "50-nadi.rules"), "w") as fh:
+                fh.write(rule if isinstance(rule, str) else "// the rule\n")
+        full = {"PATH": self.bin, "LOG": self.log}
+        full.update(env)
+        done = subprocess.run([shutil.which("bash"), os.path.join(self.pack, "install.sh"), self.pack], capture_output=True,
+                              text=True, timeout=30, env=full)
+        self.assertEqual(done.returncode, expect, done.stdout + done.stderr)
+        with open(self.log) as fh:
+            return done.stdout + done.stderr, fh.read()
+
+    EVERYTHING = ("USER=asha\nMODE=install\nUNITS=backup.service nadi-upgrade.service\nCONTAINERS=on\n"
+                  "CONTAINER_RESTART=on\nUPGRADE=on\nREBOOT=on\n")
+    FILES = ("nadi-upgrade.py", "nadi-upgrade.service", "nadi-containers.py", "nadi-containers.service",
+             "nadi-docker-restart@.service")
+    START = START
+    ALLOWED = " ".join(["%s:backup.service:start" % START, "%s:nadi-upgrade.service:start" % START,
+                        "%s:nadi-docker-restart@%s.service:start" % (START, "0123456789abcdef" * 4),
+                        "org.freedesktop.login1.reboot::"])
+
+    def test_everything_on(self):
+        out, log = self.run_it(self.EVERYTHING, self.FILES, ALLOWED=self.ALLOWED)
+        p = self.pack
+        for line in ("install -o root -g root -m 0755 %s/files/nadi-upgrade.py /usr/local/lib/nadi/nadi-upgrade.py" % p,
+                     "install -o root -g root -m 0755 %s/files/nadi-containers.py /usr/local/lib/nadi/nadi-containers.py" % p,
+                     "install -o root -g root -m 0644 %s/files/nadi-upgrade.service /etc/systemd/system/nadi-upgrade.service" % p,
+                     "install -o root -g root -m 0644 %s/files/nadi-docker-restart@.service "
+                     "/etc/systemd/system/nadi-docker-restart@.service" % p,
+                     "install -o root -g root -m 0644 %s/nadi-containers.service "
+                     "/etc/systemd/system/nadi-containers.service" % p,                 # the one with the group in it
+                     "install -o root -g root -m 0644 %s/50-nadi.rules /etc/polkit-1/rules.d/50-nadi.rules.new" % p,
+                     "mv -f -- /etc/polkit-1/rules.d/50-nadi.rules.new /etc/polkit-1/rules.d/50-nadi.rules",
+                     "install -o root -g root -m 0644 %s/granted.sha256 /usr/local/lib/nadi/granted.sha256.new" % p,
+                     "mv -f -- /usr/local/lib/nadi/granted.sha256.new /usr/local/lib/nadi/granted.sha256",
+                     "systemctl daemon-reload", "systemctl enable --quiet nadi-containers.service",
+                     "systemctl restart nadi-containers.service",
+                     "pkcheck --action-id %s --process" % START):
+            self.assertIn(line, log)
+        self.assertIn("may not start another unit (tried ssh.service)", out)
+        self.assertIn("asha may start backup.service", out)
+        self.assertIn("asha may restart the server", out)
+        self.assertIn("asha may restart a container", out)
+        self.assertIn("/run/nadi is read through the group asha, the primary group of asha", out)
+        self.assertNotIn("\u2717", out)
+        for word in ("groupadd", "usermod", "gpasswd", "made-group", " nadi asha"):     # no group of its own
+            self.assertNotIn(word, log)
+        self.assertNotIn("user@", out)                          # and no restart of anyone's services
+
+    def test_the_installed_unit_has_the_primary_group_and_no_placeholder(self):
+        self.run_it(self.EVERYTHING, self.FILES, ALLOWED=self.ALLOWED, PRIMARY="staff-7")
+        with open(os.path.join(self.pack, "nadi-containers.service")) as fh:
+            unit = fh.read()
+        self.assertNotIn("@NADI_GROUP@", unit)
+        self.assertIn("\nGroup=staff-7\n", unit)
+        self.assertIn("/run/nadi is root:staff-7 0750", unit)
+        with open(os.path.join(REPO, "root", "nadi-containers.service")) as fh:
+            self.assertEqual(unit, fh.read().replace("@NADI_GROUP@", "staff-7"))   # nothing else changed
+
+    def test_no_install_while_the_placeholder_would_survive(self):
+        for primary in ("", "-x", "a b", "a/b"):                   # a group it cannot write into the unit
+            out, log = self.run_it(self.EVERYTHING, self.FILES, expect=1, ALLOWED=self.ALLOWED, PRIMARY=primary)
+            self.assertIn("is not a name it can use", out)
+            self.assertNotIn("install ", log)
+        self.program("sed", '#!/bin/sh\nshift\nexec cat "$@"\n')       # a sed that changes nothing
+        out, log = self.run_it(self.EVERYTHING, self.FILES, expect=1, ALLOWED=self.ALLOWED)
+        self.assertIn("still has @NADI_GROUP@ in it. Nothing was installed.", out)
+        self.assertNotIn("install ", log)
+
+    def test_the_granted_file_holds_the_rules_sha256(self):
+        import hashlib
+        self.run_it(self.EVERYTHING, self.FILES, rule="polkit.addRule(function () {});\n", ALLOWED=self.ALLOWED)
+        with open(os.path.join(self.pack, "granted.sha256")) as fh:
+            self.assertEqual(fh.read(), hashlib.sha256(b"polkit.addRule(function () {});\n").hexdigest() + "\n")
+        settings = "USER=asha\nMODE=install\nUNITS=\nCONTAINERS=off\nCONTAINER_RESTART=off\nUPGRADE=off\nREBOOT=off\n"
+        os.remove(os.path.join(self.pack, "50-nadi.rules"))
+        _out, log = self.run_it(settings, rule=False)
+        with open(os.path.join(self.pack, "granted.sha256")) as fh:
+            self.assertEqual(fh.read(), "none\n")
+        self.assertIn("mv -f -- /usr/local/lib/nadi/granted.sha256.new /usr/local/lib/nadi/granted.sha256", log)
+
+    def test_running_it_again_changes_nothing_more(self):
+        _out, log = self.run_it(self.EVERYTHING, self.FILES, ALLOWED=self.ALLOWED)
+        _out, again = self.run_it(self.EVERYTHING, self.FILES, ALLOWED=self.ALLOWED)
+        def steps(text):                # setpriv runs in the background, so its line may come anywhere
+            return sorted(re.sub(r"--process \d+", "--process N", text).splitlines())
+        self.assertEqual(steps(again), steps(log + log))        # the same steps, the same files
+
+    def test_a_rule_that_does_not_work_fails_the_run(self):
+        out, _log = self.run_it(self.EVERYTHING, self.FILES, expect=1, ALLOWED="")
+        self.assertIn("asha may not start backup.service", out)
+        out, _log = self.run_it(self.EVERYTHING, self.FILES, expect=1,
+                                ALLOWED=self.ALLOWED + " %s:ssh.service:start" % START)
+        self.assertIn("asha may start ssh.service, which the rule must not allow", out)
+        out, _log = self.run_it(self.EVERYTHING, self.FILES, expect=1,
+                                ALLOWED=self.ALLOWED + " %s:backup.service:stop" % START)
+        self.assertIn("may stop backup.service", out)
+
+    def test_containers_off_and_no_rule(self):
+        settings = "USER=asha\nMODE=install\nUNITS=\nCONTAINERS=off\nCONTAINER_RESTART=off\nUPGRADE=off\nREBOOT=off\n"
+        out, log = self.run_it(settings, ("nadi-upgrade.py", "nadi-upgrade.service"), rule=False)
+        self.assertIn("systemctl disable --now nadi-containers.service", log)
+        self.assertIn("rm -f -- /etc/polkit-1/rules.d/50-nadi.rules", log)
+        self.assertIn("rm -f -- /usr/local/lib/nadi/nadi-containers.py", log)    # gone from root/: gone here
+        self.assertIn("no polkit rule is needed", out)
+
+    def test_undo_removes_all_of_it(self):
+        settings = "USER=asha\nMODE=undo\nUNITS=\nCONTAINERS=off\nCONTAINER_RESTART=off\nUPGRADE=off\nREBOOT=off\n"
+        _out, log = self.run_it(settings, rule=False)
+        for line in ("systemctl disable --now nadi-containers.service",
+                     "rm -f -- /etc/systemd/system/nadi-upgrade.service",
+                     "rm -f -- /etc/systemd/system/nadi-containers.service",
+                     "rm -f -- /etc/systemd/system/nadi-docker-restart@.service",
+                     "rm -f -- /etc/polkit-1/rules.d/50-nadi.rules",
+                     "rm -rf -- /usr/local/lib/nadi /var/lib/nadi /run/nadi", "systemctl daemon-reload"):
+            self.assertIn(line, log)
+        self.assertNotIn("install ", log)
+        self.assertNotIn("pkcheck", log)
+
+    def test_names_it_will_not_use(self):
+        for settings in ("USER=root;reboot\nMODE=install\n", "USER=\nMODE=install\n",
+                         "USER=asha\nMODE=install\nUNITS=a.service $(reboot)\n"):
+            _out, log = self.run_it(settings, expect=1)
+            self.assertEqual(log, "")
+
+
+class RootArgumentTests(DeployCase):
+    def test_root_setup_undo_is_not_the_other_undo(self):
+        text = script_text()
+        self.assertIn('if [ "$cmd" = "root-setup" ]; then cmd="root-undo"; else cmd="undo"; fi', text)
+        self.assertIn("root-undo)  cmd_root_setup undo ;;", text)
+
+    def test_a_deploy_never_reaches_root_setup(self):
+        text = script_text()
+        body = text[text.index("cmd_deploy() {"):text.index("# ---------------------------------------------------------------- status")]
+        self.assertNotIn("root", body.replace("root/", ""))
 
 
 if __name__ == "__main__":

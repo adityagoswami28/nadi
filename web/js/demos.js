@@ -19,7 +19,7 @@
 import { $, h, setText, reducedMotion } from "./dom.js";
 import { isNum, bytes, duration, ago } from "./format.js";
 import { icon } from "./icons.js";
-import { conn } from "./store.js";
+import { conn, past } from "./store.js";
 import { me, onActions, postAction, askWho } from "./actions.js";
 
 const ABOUT = "Things you started from your project folders that are still listening on a port.";
@@ -248,7 +248,7 @@ function build(id) {
   r.icon = h("span", { class: "demo-icon", "aria-hidden": "true" });
   r.name = h("p", { class: "demo-name" });
   // one button for Stop, Start and "under way": its faces lie on top of each other, so its width never changes
-  r.btn = h("button", { type: "button", class: "demo-btn", hidden: true, dataset: { face: "stop" } },
+  r.btn = h("button", { type: "button", class: "demo-btn", hidden: true, dataset: { face: "stop", act: "demo" } },
     face("stop", icon("stop"), h("span", { text: "Stop" })),
     face("start", icon("start"), h("span", { text: "Start" })),
     face("busy", h("i", { class: "demo-dot" })));
@@ -259,12 +259,13 @@ function build(id) {
   // the question: what stopping means, the way out, and the button that does it
   r.askTitle = h("p", { class: "demo-ask-title", id: `demo-ask-${n}-title` });
   r.askText = h("p", { class: "demo-ask-text", id: `demo-ask-${n}-text` });
-  r.keep = h("button", { type: "button", class: "demo-keep", text: "Keep it running" });
-  r.go = h("button", { type: "button", class: "demo-go", dataset: { face: "go" } },
+  r.keep = h("button", { type: "button", class: "demo-keep", text: "Keep it running", dataset: { act: "demo" } });
+  r.go = h("button", { type: "button", class: "demo-go", dataset: { face: "go", act: "demo" } },
     face("go", h("span", { text: "Stop it" })),
     face("busy", h("i", { class: "demo-dot" }), h("span", { text: "Stopping…" })));
+  // the whole question carries data-act: a question left open is put away with its buttons in the past (Rewind)
   r.ask = h("div", {
-    class: "demo-ask", id: `demo-ask-${n}`, role: "group", tabindex: "-1", hidden: true,
+    class: "demo-ask", id: `demo-ask-${n}`, role: "group", tabindex: "-1", hidden: true, dataset: { act: "demo" },
     "aria-labelledby": `demo-ask-${n}-title`, "aria-describedby": `demo-ask-${n}-text`,
   }, r.askTitle, r.askText, h("div", { class: "demo-ask-btns" }, r.keep, r.go));
 
@@ -475,7 +476,8 @@ function sync(items) {
   const sig = ids.join("\n");
   if (sig === order) return null;
   order = sig;
-  const move = seen && !sec.hidden && !reducedMotion() && !document.hidden;
+  // moving through time (Rewind) changes the list in place: nothing slides in or out
+  const move = seen && !sec.hidden && !reducedMotion() && !document.hidden && !past.on && !past.turning;
   const before = move ? new Map(Array.from(rows, ([id, r]) => [id, r.li.getBoundingClientRect().top])) : null;
 
   const old = Array.from(list.children).filter((li) => !li.classList.contains("is-leaving"));

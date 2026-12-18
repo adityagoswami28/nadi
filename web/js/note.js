@@ -18,10 +18,14 @@
 import { h, setText, reducedMotion } from "./dom.js";
 import { isNum, when, ago } from "./format.js";
 import { icon, levelIcon, LEVEL_WORD } from "./icons.js";
-import { state } from "./store.js";
+import { state, past, liveState } from "./store.js";
 import { vitalOfIssue, sectionOfIssue } from "./vitals.js";
 import { me, askAgent, askState, forgetAsks, onActions, threadOf, actOnService, serviceState, forgetServiceFailure } from "./actions.js";
 import { revealInRoom, roomOf } from "./rooms.js";
+// Run now: the part of a job's note (runnow.js)
+import { fillJobPart, onRun, forgetRun } from "./runnow.js";
+import { mayReadLogs, openLogs } from "./logs.js";
+import { rewindOn, rewindTo, atWords } from "./rewind.js";
 
 const LEVELS = ["ok", "watch", "warn", "crit", "info", "good"];
 const WORD = { ...LEVEL_WORD, info: "Good to know", good: "Good news" };
@@ -76,9 +80,13 @@ let down = null;                 // a press that began outside the note
 
 // ---------------------------------------------------------------- issues as notes
 
-/** The id a row carries so the note's quiet link can lead to it. */
+/**
+ * The id a row carries so the note's quiet link can lead to it. Two keys never share one: every
+ * character other than a letter, a digit or "-" is written as "_<its code in hex>_", so a found
+ * service's "auto.x" and a watched "auto-x" are two rows ("_" itself is written out too).
+ */
 export function rowId(issueKey) {
-  return "at-" + String(issueKey).replace(/\.stale$/, "").replace(/[^A-Za-z0-9_-]+/g, "-");
+  return "at-" + String(issueKey).replace(/\.stale$/, "").replace(/[^A-Za-z0-9-]/g, (c) => "_" + c.codePointAt(0).toString(16) + "_");
 }
 
 /** Where an issue lives on the page: its vital's chart, or its row further down. */
@@ -86,7 +94,8 @@ function moreOfIssue(key) {
   const vital = vitalOfIssue(key);
   if (vital) return { href: "#/" + vital, label: "See the chart" };
   const kind = String(key).split(".")[0];
-  const label = { service: "See the service", door: "See the way in", share: "See the folder", job: "See the job", update: "See the updates", unit: "See the services" }[kind];
+  const label = { service: "See the service", door: "See the way in", share: "See the folder", job: "See the job", update: "See the updates", unit: "See the services",
+    container: "See the container" }[kind];
   const id = kind === "update" ? "updates" : rowId(key);
   const target = document.getElementById(id) ? id : sectionOfIssue(key);
   return target && label ? { href: "#" + target, label } : null;
@@ -100,6 +109,9 @@ export function issueModel(key, { more = true } = {}) {
   const issues = state.verdict?.issues;
   const it = Array.isArray(issues) ? issues.find((x) => x && x.key === key) : null;
   if (!it) return null;
+  // Rewind: when the issue began, if that minute is kept
+  const kept = liveState().rewind?.since;
+  const began = !past.on && isNum(it.since) && isNum(kept) && it.since >= kept - 60 ? it.since : null;
   return {
     level: ["watch", "warn", "crit"].includes(it.level) ? it.level : "watch",
     title: it.title || "Something needs a look",
@@ -110,7 +122,18 @@ export function issueModel(key, { more = true } = {}) {
     issueKey: key,
     thread: it.thread || null,
     more: more ? moreOfIssue(key) : null,
+    // the first minute kept after it began: the page shows it already wrong (the lamp out, the door shut)
+    moment: began === null ? null : { ts: Math.floor(began / 60) * 60 + 60, label: "See when it started" },
   };
+}
+
+/** The log a note can lead to, from what it is about: { kind: "service" | "job" | "upgrade", key }, or null. */
+function logOf(m) {
+  if (m.logs && typeof m.logs === "object") return m.logs;
+  if (m.service?.key) return { kind: "service", key: m.service.key, name: m.service.name };
+  const k = typeof m.issueKey === "string" ? m.issueKey : "";
+  const svc = /^service\.(.+)$/.exec(k), job = /^job\.(.+?)(\.stale)?$/.exec(k);
+  return svc ? { kind: "service", key: svc[1] } : job ? { kind: "job", key: job[1] } : null;
 }
 
 // ---------------------------------------------------------------- the card
@@ -134,7 +157,7 @@ function build() {
   // "Ask an agent": one button for asking, calling and asking again, so the focus never falls out of it
   // Its three faces lie on top of each other, so the button keeps one width whatever it says.
   const face = (k, mark) => h("span", { class: "ask-face", "aria-hidden": "true", dataset: { for: k } }, mark, h("span", { text: ASK[k] }));
-  p.ask = h("button", { type: "button", class: "ask", dataset: { phase: "idle" } },
+  p.ask = h("button", { type: "button", class: "ask", dataset: { phase: "idle", act: "agent" } },
     face("idle", icon("agent")), face("calling", h("i", { class: "ask-dot" })), face("again", icon("agent")));
   p.lineIcon = h("span", { class: "act-line-icon", "aria-hidden": "true" }, icon("warn"));
   p.lineText = h("span");
@@ -146,27 +169,57 @@ function build() {
   p.act = h("div", { class: "note-act", "aria-live": "polite" }, p.ask, p.thread, p.line);
 
   p.svc = h("div", { class: "note-svc", hidden: true, "aria-live": "polite" });
+  p.extra = h("div", { class: "note-extra", hidden: true, "aria-live": "polite" });      // Running room (running.js)
+  // Run now: a job's button, its press under way, and how its run went (runnow.js)
+  p.job = h("div", { class: "note-svc note-job", hidden: true, "aria-live": "polite" });
+
+  // ---- the quiet row: Open (from the extra part) and "See the logs" (logs.js opens the panel) side
+  // by side, under the one thing to do (Start, Run now, Restart), with Open's own words under them
+  p.logsBtn = h("button", { type: "button", class: "svc-btn note-logs-btn", dataset: { act: "logs" } }, icon("terminal"), h("span", { text: "See the logs" }));
+  p.openSlot = h("span", { class: "note-open-slot" });
+  p.quietSay = h("div", { class: "note-quiet-say" });
+  p.logs = h("div", { class: "note-logs", hidden: true }, h("div", { class: "svc-btns note-quiet" }, p.openSlot, p.logsBtn), p.quietSay);
+  // ---- end of the logs part
 
   p.moreLabel = h("span");
   p.more = h("a", { class: "note-more" }, p.moreLabel, icon("chevron"));
+  // Rewind: the page at the minute this is about ("See this moment", "See when it started")
+  p.momentLabel = h("span");
+  p.moment = h("button", { type: "button", class: "note-more note-moment" }, p.momentLabel, icon("rewind"));
+  p.links = h("div", { class: "note-links" }, p.more, p.moment);
 
   // the first line (how serious, and the close button) stays put; everything under it may scroll
   p.head = h("div", { class: "note-head" }, h("p", { class: "note-level" }, p.levelIcon, p.levelWord), p.close);
-  p.body = h("div", { class: "note-in" }, p.title, p.detail, p.since, p.next, p.svc, p.act, p.more);
+  p.body = h("div", { class: "note-in" }, p.title, p.detail, p.since, p.next, p.extra, p.svc, p.job, p.logs, p.act, p.links);
+  p.logsOk = false;
   card = h("div", {
     class: "note", id: "note", role: "dialog", tabindex: "-1", hidden: true,
     "aria-labelledby": "note-title", "aria-describedby": "note-detail note-next-text",
   }, h("i", { class: "note-tip", "aria-hidden": "true" }), p.head, p.body);
   if (canPop) card.setAttribute("popover", "manual");
+  card.inert = true;                         // closed: out of reach of Tab (open() lifts it)
   sayEl = h("p", { class: "sr-only", id: "note-say", "aria-live": "polite" });
   document.body.append(card, sayEl);
 
   p.close.addEventListener("click", () => closeAndReturn());
+  // ---- the logs part: the note gives way to the panel; the panel gives the focus back to the row
+  p.logsBtn.addEventListener("click", () => {
+    const t = p.logs.__target, back = cur?.el || null;
+    if (!t) return;
+    close();
+    openLogs({ ...t, from: back });
+  });
+  // ---- end of the logs part
   p.ask.addEventListener("click", () => {
     if (p.ask.dataset.phase === "calling" || !shown.key) return;      // one press, one request
     askAgent(shown.key);
   });
   p.more.addEventListener("click", follow);
+  p.moment.addEventListener("click", () => {
+    const ts = Number(p.moment.dataset.ts);
+    close();
+    rewindTo(ts, { focus: true });
+  });
   card.addEventListener("pointerenter", (e) => { if (e.pointerType !== "touch") clearTimeout(closeTimer); });
   card.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch") leaveSoon(); });
   card.addEventListener("focusout", focusCheckSoon);
@@ -195,8 +248,9 @@ function fill(m) {
   setText(p.title, m.title || "Something needs a look");
   setText(p.detail, m.detail || "");
   p.detail.hidden = !m.detail;
-  setText(p.since, isNum(m.since) ? "Since " + when(m.since) : "");
-  p.since.hidden = !isNum(m.since);
+  // a note of the past is read-only and says which minute it is about
+  setText(p.since, past.on && isNum(past.at) ? "At " + atWords(past.at) : isNum(m.since) ? "Since " + when(m.since) : "");
+  p.since.hidden = !(past.on && isNum(past.at)) && !isNum(m.since);
 
   const heals = m.selfHeals === true ? "yes" : m.selfHeals === false ? "no" : "unknown";
   p.next.hidden = !m.next && heals === "unknown";
@@ -208,7 +262,10 @@ function fill(m) {
   setText(p.nextText, m.next || "");
   p.nextText.hidden = !m.next;
 
+  fillExtra(m);
   fillService(m);
+  if (fillJobPart(p.job, m, JOB_CTX)) turned = true;         // Run now (runnow.js)
+  fillLogs(m);
   fillAct(m);
 
   const more = m.more && m.more.href && m.more.label ? m.more : null;
@@ -217,11 +274,18 @@ function fill(m) {
     if (p.more.getAttribute("href") !== more.href) p.more.setAttribute("href", more.href);
     setText(p.moreLabel, more.label);
   }
+  const moment = m.moment && isNum(m.moment.ts) && rewindOn() ? m.moment : null;
+  p.moment.hidden = !moment;
+  if (moment) {
+    p.moment.dataset.ts = String(moment.ts);
+    setText(p.momentLabel, moment.label || "See this moment");
+  }
+  p.links.hidden = p.more.hidden && p.moment.hidden;
 }
 
 /** What can be done to a watched service: its buttons, the question one of them asks, or the press under way. */
 function fillService(m) {
-  const svc = m.service || null;
+  const svc = past.on ? null : m.service || null;         // the past cannot be pressed
   const act = svc ? serviceState(svc.key) : null;
   const working = act?.phase === "working";
   const may = !!svc && state.actions?.services === true && me.can_act === true;
@@ -237,7 +301,7 @@ function fillService(m) {
   p.svc.hidden = !sig;
 
   const button = (cls, children, onclick) => {
-    const el = h("button", { type: "button", class: "svc-btn" + cls }, children);
+    const el = h("button", { type: "button", class: "svc-btn" + cls, dataset: { act: "service" } }, children);
     el.addEventListener("click", () => { pin(); onclick(); });
     return el;
   };
@@ -278,11 +342,80 @@ function fillService(m) {
   if (hadFocus) card.focus({ preventScroll: true });
 }
 
+// ---- the logs part
+/** "See the logs": what m.logs names, a service (m.service) or the service or job an issue is about, only for who may read it. */
+function fillLogs(m) {
+  // In the past this same button opens the lines up to the minute the page shows (Rewind sets
+  // logsMoment), and `state` is that moment, which says which logs it may lead to.
+  const t = logOf(m);
+  const ok = !!t && mayReadLogs(t, state);
+  p.logs.__target = ok ? t : null;
+  p.logsOk = ok;
+  paintQuiet();
+}
+
+/** The quiet row shows when it holds Open or "See the logs". */
+function paintQuiet() {
+  p.logsBtn.hidden = !p.logsOk;
+  p.logs.hidden = !p.logsOk && !p.openSlot.firstChild;
+}
+// ---- end of the logs part
+
 /** Only the note's own state changed: show it, and bring what is new into sight. */
 function turn() { turned = true; refresh(); }
 
+// ---------------------------------------------------------------- the Running room's part (running.js)
+// A model may carry `extra: { sig, build(api) }`: the Open link, the lines to paste for a service Nadi
+// found by itself, a container's Restart and its question. build() is called only when sig changes,
+// so a reading never rebuilds a button under a finger. api.pin() keeps the note; noteTurn() shows a
+// change of the note's own state (a question opened, a press came back).
+
+function fillExtra(m) {
+  // Rewind: every extra part is about now (Open, the lines to paste with Copy, Restart and its
+  // question, a press under way), so a note of the past has none
+  const x = !past.on && m.extra && typeof m.extra.build === "function" ? m.extra : null;
+  const sig = x ? String(x.sig) : "";
+  if (p.extra.dataset.sig === sig) return;
+  const fresh = !!p.extra.dataset.sig && !!sig;
+  const hadFocus = p.extra.contains(document.activeElement);
+  p.extra.dataset.sig = sig;
+  let parts = [];
+  if (x) {
+    try { parts = x.build({ pin }) || []; }
+    catch (err) { console.error("[nadi] a note's part could not be built", err); }
+  }
+  // Open and its words go to the quiet row, beside "See the logs"; the rest stands here
+  const place = (el) => (el instanceof HTMLElement ? el.dataset.place : null);
+  p.openSlot.replaceChildren(...parts.filter((el) => place(el) === "quiet"));
+  p.quietSay.replaceChildren(...parts.filter((el) => place(el) === "quiet-say"));
+  parts = parts.filter((el) => !place(el));
+  paintQuiet();
+  p.extra.hidden = !parts.length;
+  p.extra.replaceChildren(...parts);
+  p.extra.classList.remove("is-arriving");
+  if (!fresh) return;
+  turned = true;
+  if (!reducedMotion()) {
+    void p.extra.offsetWidth;
+    p.extra.classList.add("is-arriving");
+  }
+  // the pressed button is gone: the focus waits on the note, never on the button that answers a question
+  if (hadFocus) card.focus({ preventScroll: true });
+}
+
+/** The note's own state changed (running.js): show it now. */
+export function noteTurn() { if (cur) turn(); }
+
+// Run now (runnow.js) fills its part of the note with these
+const JOB_CTX = { pin: () => pin(), turn: () => turn(), focusCard: () => card.focus({ preventScroll: true }) };
+
 /** The action area: the button, its "calling", the thread it turned into, or the server's sentence. */
 function fillAct(m) {
+  if (past.on) {                                          // the past cannot be pressed
+    p.act.hidden = true;
+    shown = { key: null, phase: null };
+    return;
+  }
   const key = typeof m.issueKey === "string" && m.issueKey ? m.issueKey : null;
   const local = key ? askState(key) : null;
   const thread = threadOf(m.thread) || local?.thread || null;       // what the server says wins; ours bridges the first seconds
@@ -404,9 +537,16 @@ function place(mode) {
     const bar = inDialog ? null : document.querySelector(".topbar");
     top0 = (bar ? Math.max(0, bar.getBoundingClientRect().bottom) : safe.t) + 8;
     bottom0 = vh - EDGE - safe.b;
-    // on a phone the tabs stand at the bottom of the screen: a note ends above them
-    const tabs = inDialog ? null : document.querySelector(".tabbar:not([hidden])");
-    if (tabs) bottom0 = Math.min(bottom0, tabs.getBoundingClientRect().top - 8);
+    // On a phone the tabs (and Rewind's time bar, when it is out) stand at the bottom of the screen:
+    // a note ends above them. From a tablet up the tabs are a strip that sticks under the top bar, and
+    // the time bar is docked at the bottom: a note keeps clear of the strip once it has stuck.
+    if (!inDialog) {
+      for (const el of document.querySelectorAll(".tabbar:not([hidden]), .timebar:not([hidden])")) {
+        const r = el.getBoundingClientRect();
+        if (r.top > vh / 2) bottom0 = Math.min(bottom0, r.top - 8);
+        else if (r.top <= top0 - 8 + 1 && r.bottom > top0 - 8) top0 = r.bottom + 8;
+      }
+    }
     cur.vw = vw;
     cur.left0 = EDGE + safe.l;
     cur.right0 = vw - EDGE - safe.r;
@@ -568,9 +708,11 @@ function open(b, how) {
   if (cur) { cur.el.setAttribute("aria-expanded", "false"); unwatch(); }
   cur = { el: b.el, getModel: b.getModel, key: b.key, pinned: how === "press", how, side: "bottom", dy: 0, left0: EDGE, right0: 0, roomy: false, vw: 0 };
   mount(b.el);
+  card.inert = false;
   shown = { key: null, phase: null };
   asking = null;
   delete p.svc.dataset.sig;                  // what is in there belongs to the note before
+  delete p.extra.dataset.sig;
   p.body.style.maxHeight = "";
   p.body.scrollTop = 0;
   card.classList.remove("is-tall", "is-scrolled", "is-end");
@@ -596,14 +738,20 @@ function close() {
   clearTimeout(openTimer); clearTimeout(closeTimer);
   if (!cur) return;
   cur.el.setAttribute("aria-expanded", "false");
-  const key = read(cur)?.service?.key;
+  const last = read(cur);
+  const key = last?.service?.key;
   if (key) forgetServiceFailure(key);
+  if (typeof last?.extra?.closed === "function") last.extra.closed();      // running.js forgets a failed try
+  if (last?.job?.key) forgetRun(last.job.key);           // Run now: a failed try is forgotten with its note
   asking = null;
   cur = null;
   closedAt = performance.now();
   unwatch();
   if (sayEl) sayEl.textContent = "";
   card.classList.remove("is-open");
+  // A closed note is out of reach at once, not only once it has faded: Tab past the end of the page
+  // must never land in it (it is the last thing in the document) and loop back to its row.
+  card.inert = true;
   clearTimeout(hideTimer);
   hideTimer = setTimeout(() => {
     if (cur) return;
@@ -747,6 +895,7 @@ function onFocus(e) {
  * getModel() is called each time the note opens (and on every reading while it is open) and
  * returns the note's content, or null for "no note right now". The content:
  *   { level, kicker, title, detail, since, next, selfHeals, issueKey, thread, more, service }
+ *   (a job's note also has job, jobsOn and logsOn: Run now, see runnow.js)
  * as described in docs/design.md ("The note"). Returns a function that unbinds.
  *
  * An element that is not a button or a link is made reachable by keyboard. When a list is rebuilt
@@ -823,7 +972,15 @@ function focusables() {
 function onDocKey(e) {
   if (e.key === "Tab") {
     lastTabAt = performance.now();
-    if (!cur || !card.contains(document.activeElement)) return;
+    if (!cur) return;
+    if (!card.contains(document.activeElement)) {
+      // The focus leaves for somewhere else, and the note would close on blur, a moment later. It
+      // closes now: the card is the last thing in the document, and a note that lingers open (its
+      // blur check waits behind a busy page) would catch a Tab past the end of the page and send it
+      // back to its row, round and round. Closed, it is inert and Tab passes it by.
+      close();
+      return;
+    }
     // The card sits at the end of the page, but in the reading order it belongs right after its
     // element: Tab past its last control carries on from the element, Shift+Tab goes back to it.
     const items = focusables(), a = document.activeElement;
@@ -868,6 +1025,7 @@ export function initNotes() {
   document.addEventListener("pointercancel", () => { down = null; }, true);
   window.addEventListener("hashchange", close);            // a detail view opens over the page
   onActions(refresh);                                      // who may act, or how an asking went, has changed
+  onRun(refresh);                                          // a Run now press started or got its answer
 }
 
 /** On every reading: the issues may have changed; an open note shows the latest. */

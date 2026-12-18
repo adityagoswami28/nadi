@@ -16,9 +16,10 @@ from helpers import FIXTURE_ROOT, WATCH, copy_root, make_watch, write
 
 Stat = collections.namedtuple("Stat", "f_blocks f_bfree f_bavail f_frsize")
 SNAPSHOT_KEYS = ["ts", "version", "host", "verdict", "cpu", "mem", "disks", "disk_io", "folders", "nvme",
-                 "battery", "temps", "net_io", "net", "services", "doors", "shares", "jobs", "updates", "procs",
+                 "battery", "temps", "net_io", "net", "services", "discover", "doors", "shares", "jobs", "machine", "updates",
+                 "procs",
                  "events",
-                 "forecast", "uptime", "thresholds", "actions", "demos"]
+                 "forecast", "uptime", "thresholds", "actions", "demos", "containers", "rewind"]
 
 
 def make_app(test, root_path=None):
@@ -44,7 +45,7 @@ class SnapshotTests(unittest.TestCase):
         app.tick(True)
         snap = json.loads(app.snapshot_json())
         self.assertEqual(list(snap), SNAPSHOT_KEYS)
-        self.assertEqual(snap["version"], "1.4.0")
+        self.assertEqual(snap["version"], "1.5.0")
         self.assertEqual(snap["host"]["name"], "homelab")
         self.assertEqual(snap["host"]["uptime_s"], 329787)
         self.assertEqual(snap["cpu"]["pct"], 25.0)
@@ -338,7 +339,7 @@ class OtherMachinesTests(unittest.TestCase):
         self.assertEqual(list(snap), SNAPSHOT_KEYS)
         self.assertEqual((snap["services"], snap["jobs"]), ([], []))
         self.assertEqual(snap["doors"], [{"key": "ssh", "label": "SSH", "what": "Terminal login", "ok": True,
-                                          "detail": "Listening on port 22"}])
+                                          "detail": "Listening on port 22", "open": None}])
         self.assertEqual(snap["host"]["name"], "homelab")                    # the machine's own name
         self.assertEqual(snap["verdict"]["level"], "ok")
 
@@ -475,7 +476,7 @@ class DoorTests(unittest.TestCase):
         app._task_doors()
         doors = {d["key"]: d for d in app.snapshot()["doors"]}
         self.assertEqual(doors["ssh"], {"key": "ssh", "label": "SSH", "what": "Terminal login",
-                                        "ok": True, "detail": "Listening on port 22"})
+                                        "ok": True, "detail": "Listening on port 22", "open": None})
         self.assertEqual((doors["cockpit"]["ok"], doors["cockpit"]["detail"]), (True, "Listening on port 9090"))
         self.assertEqual((doors["tailscale"]["ok"], doors["tailscale"]["detail"]), (True, "Connected as 100.64.0.10"))
         self.assertEqual((doors["lan"]["ok"], doors["lan"]["detail"]), (True, "On Home Wi-Fi as 192.168.1.20"))

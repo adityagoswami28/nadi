@@ -126,6 +126,9 @@
 
 /* ------------------------------------------------------------------ ask an agent */
 .note-act { margin-top: 15px; }
+/* while a Stop or Restart question is open (a service's, a container's), it is the one thing to
+   answer: "Ask an agent" steps aside, so only one dark button shows. It comes back with the answer. */
+#note:has(.svc-ask-title) .note-act { display: none; }
 
 .ask {
   display: inline-grid; place-items: center; min-height: 44px; padding: 0 18px;
@@ -256,3 +259,11 @@ button.issue[aria-expanded="true"] { border-color: color-mix(in srgb, var(--lv) 
   /* nothing travels: the note is simply there, then gone */
   .note, .note.is-open { transform: none; }
 }
+
+/* the quiet links at the bottom, one under the other: where the row leads, and Rewind's (see this
+   moment, the logs up to then) */
+.note-links {
+  margin: 14px -18px -16px; overflow: hidden;
+  border-radius: 0 0 calc(var(--r-card) - 1px) calc(var(--r-card) - 1px);
+}
+.note-links > .note-more { width: 100%; margin: 0; border-radius: 0; text-align: left; }

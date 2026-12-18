@@ -1,52 +1,98 @@
-/* Nadi: rooms. Below 768 px the page is four short screens side by side instead of one long
-   scroll: Pulse, Running, Journal, Doors. A swipe sideways or a tab at the thumb moves between
-   them (js/rooms.js carries the sections in and keeps the tabs in step).
+/* Nadi: rooms. The page is four rooms at every width: Pulse, Running, Journal, Doors (js/rooms.js
+   keeps them; docs/design.md, "The layout", says what lives where).
 
-   Everything here is for a phone and waits for `html.has-rooms`, which the script sets once the
-   sections stand in their rooms: without the script, and on any wider screen, the page is the
-   long page of app.css, untouched. Uses the tokens of app.css and motion.css; see docs/design.md. */
+   - A phone (under 768 px): the rooms stand side by side, a pager that snaps, the tabs at the thumb.
+     These rules wait for `html.is-paged`, which the script sets once the hero, the machine and the
+     foot stand in their rooms.
+   - A tablet and a desktop: the tabs are a strip that sticks under the top bar, and the chosen room
+     shows under it, its sections in two stacks where there is room for two.
 
+   Without the script the rooms simply follow one another down the page. Also here: the empty shells
+   of Rewind's time bar and ribbon and of the logs panel, so their room is kept before they are
+   filled. Uses the tokens of app.css and motion.css; see docs/design.md. */
+
+/* ------------------------------------------------------------------ in every room, at every width */
+.room .sec, .room .vitals { margin-top: 0; }
+/* a room with nothing showing in it says so in one plain sentence */
+.room-empty {
+  order: 0; max-width: 40ch; padding: 4px 0 8px;
+  font: italic 400 17px/1.45 var(--font-serif); color: var(--ink-2); text-wrap: pretty;
+}
+.room:focus-visible { outline-offset: 6px; border-radius: var(--r-small); }
+
+/* ------------------------------------------------------------------ Rewind's shells (js/rewind.js fills them) */
+/* the time bar: on a phone in the page, between the room and the tabs; from a tablet up docked
+   across the bottom of the window (see the breakpoint below) */
+.timebar {
+  flex: none; position: relative; z-index: 25;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  background-color: color-mix(in srgb, var(--bg) 98%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2); backdrop-filter: blur(14px) saturate(1.2);
+}
+html[data-theme="light"] .timebar { background-image: url("../icons/grain.png"); background-size: 128px 128px; }
+/* its contents line up with the top bar's */
+.timebar-in {
+  display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 56px; max-width: 1320px; margin: 0 auto;
+  padding: 0 calc(12px + var(--safe-r)) 0 calc(var(--pad) + var(--safe-l));
+}
+
+/* the ribbon under the top bar: which moment the page shows, and the way back */
+.rewind-ribbon { border-top: 1px solid var(--line); background: var(--wash); }
+.rewind-ribbon-in {
+  display: flex; align-items: center; gap: 12px; min-height: 44px; max-width: 1320px; margin: 0 auto;
+  padding: 4px calc(12px + var(--safe-r)) 4px calc(var(--pad) + var(--safe-l));
+  font-size: 14px; line-height: 1.3;
+}
+
+/* the logs panel: the frame of the detail sheet; on a phone it keeps the height of the screen while lines come in */
+.sheet-logs { height: min(92dvh, calc(100dvh - 44px - var(--safe-t))); }
+
+/* ------------------------------------------------------------------ a phone */
 @media (max-width: 767px) {
-  /* ---------------------------------------------------------------- the frame
-     The page itself no longer scrolls: the top bar, the room that shows, the tabs. */
-  html.has-rooms { height: 100%; overflow: hidden; overscroll-behavior: none; scroll-padding-top: 0; }
-  html.has-rooms body { display: flex; flex-direction: column; height: 100dvh; min-height: 0; overflow: hidden; }
-  html.has-rooms .topbar { position: relative; flex: none; }
-  html.has-rooms .layout { flex: 1 1 0; min-height: 0; max-width: none; width: 100%; margin: 0; padding: 0; display: flex; }
-  html.has-rooms .content { display: none; }
+  /* the frame: the page itself no longer scrolls. The top bar, the room that shows, the time bar
+     when Rewind is out, the tabs. */
+  html.is-paged { height: 100%; overflow: hidden; overscroll-behavior: none; scroll-padding-top: 0; }
+  html.is-paged body { display: flex; flex-direction: column; height: 100dvh; min-height: 0; overflow: hidden; }
+  html.is-paged .topbar { position: relative; flex: none; }
+  html.is-paged .layout { flex: 1 1 0; min-height: 0; max-width: none; width: 100%; margin: 0; padding: 0; display: flex; }
+  html.is-paged .content { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  html.is-paged .timebar { order: 2; }
+  html.is-paged .tabbar { order: 3; }
 
-  /* ---------------------------------------------------------------- the pager
-     The browser's own: a row of rooms that snaps, one room for each screen width. */
-  .rooms {
-    flex: 1 1 auto; min-width: 0; display: flex;
+  /* the pager: the browser's own, a row of rooms that snaps, one room for each screen width */
+  html.is-paged .rooms {
+    order: 1; flex: 1 1 auto; min-width: 0; min-height: 0; display: flex;
     overflow-x: auto; overflow-y: hidden;
     scroll-snap-type: x mandatory; overscroll-behavior-x: contain;
     scrollbar-width: none; -webkit-overflow-scrolling: touch;
   }
-  .rooms::-webkit-scrollbar { display: none; }
-  .room {
+  html.is-paged .rooms::-webkit-scrollbar { display: none; }
+  /* a room is one column: its two stacks dissolve and the `order` values of app.css deal the sections */
+  html.is-paged .room {
     position: relative; flex: 0 0 100%; min-width: 0; height: 100%;
+    display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; row-gap: 48px;
     overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch;
     scroll-snap-align: start; scroll-snap-stop: always;
     scroll-padding: 12px 0;
     /* the same measure as the long page: its padding, and never wider than 600 px of words */
-    padding: 0 max(calc(var(--pad) + var(--safe-r)), calc((100% - 600px) / 2)) 32px max(calc(var(--pad) + var(--safe-l)), calc((100% - 600px) / 2));
+    padding: 20px max(calc(var(--pad) + var(--safe-r)), calc((100% - 600px) / 2)) 32px max(calc(var(--pad) + var(--safe-l)), calc((100% - 600px) / 2));
   }
-  /* a room starts close under the top bar: the first section it shows needs no air above it */
-  .room > .sec:nth-child(1 of :not([hidden])) { margin-top: 20px; }
-  /* as on the long page, nothing under the hero is shown before the first reading */
-  html:not([data-ready]) .room > .sec { visibility: hidden; }
+  html.is-paged .room:focus-visible { outline-offset: -2px; border-radius: 0; }
+  html.is-paged .sections-col { display: contents; }
+  /* the Pulse room opens with the lotus, close under the top bar, and the vitals follow closely */
+  html.is-paged .room[data-room="pulse"] { padding-top: 0; row-gap: 22px; }
+  html.is-paged .room .foot { order: 9; margin-top: 16px; }
 
-  /* ---------------------------------------------------------------- the tabs
-     At the thumb. The room that shows is marked by a raised pill behind its icon (the pressed
-     segment of the theme switch, the same hand) and by darker, heavier words. */
-  .tabbar {
+  /* the tabs, at the thumb. The room that shows is marked by a raised pill behind its icon (the
+     pressed segment of the theme switch, the same hand) and by darker, heavier words. */
+  html.is-paged .tabbar {
     position: relative; z-index: 30; flex: none;
     padding: 0 calc(8px + var(--safe-r)) var(--safe-b) calc(8px + var(--safe-l));
     border-top: 1px solid var(--line);
     background-color: var(--bg);
   }
-  html[data-theme="light"] .tabbar { background-image: url("../icons/grain.png"); background-size: 128px 128px; }
+  html.is-paged[data-theme="light"] .tabbar { background-image: url("../icons/grain.png"); background-size: 128px 128px; }
   .tabbar-in { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); max-width: 520px; height: 62px; margin: 0 auto; }
   .tab {
     position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
@@ -54,7 +100,7 @@
     font: 600 13px/1 var(--font-sans); letter-spacing: .02em; color: var(--ink-2);
     transition: color var(--t-base) var(--ease-out);
   }
-  .tab[aria-current="true"] { color: var(--ink); font-weight: 750; }
+  .tab[aria-selected="true"] { color: var(--ink); font-weight: 750; }
   .tab-icon { position: relative; display: grid; place-items: center; width: 60px; height: 30px; font-size: 23px; transition: transform var(--t-quick) var(--ease-out); }
   .tab:active .tab-icon { transform: scale(.94); }
   .tab:focus-visible { outline-offset: -3px; border-radius: 14px; }
@@ -74,8 +120,8 @@
   }
   .tab-badge .ico g { stroke-width: 2.1; }      /* the same drawing, inked a little heavier at this size */
 
-  /* ---------------------------------------------------------------- the verdict in the top bar
-     Away from the pulse, its icon and word stand where the name stood. A tap leads back. */
+  /* the verdict in the top bar: away from the pulse, its icon and word stand where the name stood.
+     A tap leads back. */
   .top-verdict {
     display: inline-flex; align-items: center; gap: 7px; flex: 0 1 auto; min-width: 0; min-height: 44px;
     margin: 0 auto 0 2px; padding: 0 8px; border-radius: 12px;
@@ -83,8 +129,83 @@
     animation: fade-in var(--t-base) var(--ease-out);
   }
   .top-verdict .ico { font-size: 17px; }
+  /* restarting, or a minute that kept only the vitals: no level to colour it */
+  .top-verdict:is([data-level="restart"], [data-level="unknown"]) { --lv: var(--ink-2); }
+  .top-verdict-past .ico { font-size: 17px; }
   .top-verdict-word { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .top-verdict:active { background: var(--wash); }
   html.has-top-verdict .wordmark-name { display: none; }
-  html.has-rooms .topbar-right { flex: none; }
+  html.is-paged .topbar-right { flex: none; }
+  html.is-paged .topbar-in { gap: 4px; }
+}
+
+/* ------------------------------------------------------------------ a tablet and a desktop */
+@media (min-width: 768px) {
+  :root { --strip-h: 66px; }
+  /* a place the page is sent to stands clear of the top bar and the strip above, the time bar below */
+  html.has-rooms {
+    scroll-padding-top: calc(var(--top-h, 56px) + var(--strip-h) + 16px);
+    scroll-padding-bottom: calc(var(--dock-h, 0px) + 16px);
+  }
+  /* the time bar, when it is out, is docked over the bottom: the page leaves its height free */
+  .layout { padding-bottom: calc(40px + var(--safe-b) + var(--dock-h, 0px)); }
+
+  /* the strip: the four names, sticking under the top bar while the room scrolls. Paper behind it,
+     so what scrolls underneath is never read through it. The chosen room is the raised segment. */
+  .tabbar {
+    position: sticky; top: var(--top-h, 56px); z-index: 20;
+    margin-top: 28px; padding: 8px 0; border-bottom: 1px solid var(--line);
+    background-color: color-mix(in srgb, var(--bg) 98%, transparent);
+    -webkit-backdrop-filter: blur(14px) saturate(1.2); backdrop-filter: blur(14px) saturate(1.2);
+  }
+  html[data-theme="light"] .tabbar { background-image: url("../icons/grain.png"); background-size: 128px 128px; }
+  .tabbar-in {
+    position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    max-width: 560px; height: 50px; border-radius: 15px; background: var(--wash);
+  }
+  .tab {
+    position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; gap: 8px;
+    min-width: 0; min-height: 44px; padding: 0 8px; border-radius: 12px;
+    font: 600 14.5px/1 var(--font-sans); letter-spacing: .01em; color: var(--ink-2); white-space: nowrap;
+    transition: color var(--t-base) var(--ease-out);
+  }
+  .tab[aria-selected="true"] { color: var(--ink); font-weight: 700; }
+  @media (hover: hover) { .tab:not([aria-selected="true"]):hover { color: var(--ink); } }
+  .tab:focus-visible { outline-offset: -3px; }
+  /* the icon, the name, then the level's mark when the room holds an issue */
+  .tab-icon { display: contents; }
+  .tab-icon > [data-icon] { order: 1; display: inline-flex; font-size: 20px; }
+  .tab-name { order: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .tab-badge { order: 3; display: inline-flex; font-size: 17px; animation: settle-in var(--t-base) var(--ease-out); }
+  /* the pill: the pressed segment, gliding to the room that was chosen (rooms.js moves it) */
+  .tab-mark {
+    position: absolute; left: 0; top: 0; width: 25%; height: 100%; pointer-events: none;
+    transition: transform var(--t-base) var(--ease-out);
+  }
+  .tab-mark::before {
+    content: ""; position: absolute; inset: 3px; border-radius: 12px;
+    background: var(--card); box-shadow: 0 1px 2px rgba(0, 0, 0, .1), 0 0 0 1px var(--line);
+  }
+
+  /* a room: its two stacks side by side. A stack with nothing showing in it takes no room. */
+  .room { display: flex; align-items: flex-start; gap: 32px; padding-top: 30px; }
+  .sections-col { display: flex; flex-direction: column; gap: 48px; flex: 1 1 0; min-width: 0; container-type: inline-size; }
+  .sections-col:not(:has(> :not([hidden]))) { display: none; }
+  .room-empty { flex: 1 1 auto; }
+
+  .timebar { position: fixed; left: 0; right: 0; bottom: 0; padding-bottom: calc(8px + var(--safe-b)); }
+}
+/* a desktop where the lotus's column leaves too little for two stacks: one column, in the order of the room */
+@media (min-width: 1024px) and (max-width: 1179px) {
+  .room { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; row-gap: 48px; }
+  .sections-col { display: contents; }
+}
+@media (min-width: 1024px) {
+  .tabbar { margin-top: 10px; }
+  .timebar-in { padding-right: calc(24px + var(--safe-r)); }
+}
+
+/* the ways in: two by two, and one row of four where their stack is wide enough */
+@container (min-width: 600px) {
+  .doors { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }

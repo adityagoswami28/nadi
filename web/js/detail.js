@@ -7,13 +7,18 @@ import {
 } from "./format.js";
 import { icon, levelIcon, LEVEL_WORD } from "./icons.js";
 import { createChart, createMeter, UNITS } from "./charts.js";
-import { state, live, fetchHistory, mainDisk } from "./store.js";
+import { state, live, past, liveState, fetchHistory, mainDisk } from "./store.js";
 import {
   VITALS, VITAL_NAME, readVitals, marks, swapLevel, diskLevel, healthLevel, batteryLevel, tempLevel, effortWord, batteryWords,
 } from "./vitals.js";
 import { diskOutlook, batteryOutlook, mountRecord } from "./outlook.js";
 import { procList } from "./sections.js";
 import { heatColor, coverLotus } from "./lotus.js";
+import { rewindOn, rewindTo, atWords } from "./rewind.js";
+
+/** What a reading a moment of the past did not keep says (Rewind): never "no battery" or "a cable". */
+const NOT_KEPT = "Not kept";
+const none = () => (past.on ? NOT_KEPT : "No reading");
 
 const RANGES = [["live", "Live"], ["1h", "1h"], ["24h", "24h"], ["7d", "7d"], ["30d", "30d"]];
 const REFRESH_MS = { "1h": 20000, "24h": 120000, "7d": 600000, "30d": 600000 };
@@ -25,6 +30,14 @@ let cameFromApp = false;
 let lastFocus = null;
 let userRange = null;          // the range the user picked, remembered while the page is open; null = each chart chooses
 const AUTO_RANGES = ["24h", "1h", "live"];   // a chart with almost no history opens on a shorter range that has a line to show
+const RANGE_S = { "1h": 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400 };
+
+/** Rewound and nobody picked a range: open on the shortest range that holds the minute shown. */
+function pastRange() {
+  if (!past.on || !isNum(past.at)) return null;
+  const ago = (isNum(liveState().ts) ? liveState().ts : Date.now() / 1000) - past.at;
+  return Object.keys(RANGE_S).find((r) => ago < RANGE_S[r] * 0.95) || "30d";
+}
 const SLOW_RANGES = ["30d", "7d", "24h", "1h", "live"];   // the same for a reading that moves over weeks, like a disk filling
 const MIN_COVER = 0.12;        // "almost no history": fewer than this share of the range's points have a reading
 const AHEAD_SHARE = 1 / 3;     // an outlook looks a third of the range ahead, so the readings keep three quarters of the width
@@ -62,7 +75,7 @@ function fact(label) {
   return {
     el,
     set(v, hintText) {
-      setText(val, v === null || v === undefined || v === "" ? "No reading" : v);
+      setText(val, v === null || v === undefined || v === "" ? none() : v);
       val.classList.toggle("is-none", v === null || v === undefined || v === "");
       setText(hint, hintText || "");
       hint.hidden = !hintText;
@@ -85,7 +98,7 @@ function meterRow(name, nameExtra) {
     el,
     set(p, level, valueText, subText) {
       meter.set(p, level);
-      setText(val, valueText || "No reading");
+      setText(val, valueText || none());
       setText(sub, subText || "");
       el.dataset.level = level || "ok";
     },
@@ -114,6 +127,8 @@ function outlookPanel() {
     el,
     /** o: what diskOutlook() or batteryOutlook() gave, or null for "nothing to say". */
     set(o) {
+      // a moment of the past keeps no outlook: say so, never leave a hole
+      if (!o && past.on) o = { lead: "The outlook is not kept for a past minute. It is worked out from the readings of now.", near: false };
       el.hidden = !o || !o.lead;
       if (el.hidden) return;
       const level = o.near && o.level ? o.level : "ok";
@@ -170,7 +185,8 @@ function startNote(ts, step = 0) {
 function chartCard(views) {
   let view = views[0];
   const autoRanges = () => view.ranges || AUTO_RANGES;
-  let range = userRange || autoRanges()[0];
+  const rewound = userRange === null ? pastRange() : null;
+  let range = userRange || rewound || autoRanges()[0];
   let tableOn = false;
   let legendOn = false;          // the plot has more than one kind of line to tell apart
   let abort = null;
@@ -210,7 +226,8 @@ function chartCard(views) {
   const el = h("figure", { class: "chart-card" }, controls, h("div", { class: "chart-headline" }, title, legend), host, h("figcaption", null, caption));
 
   // what the chart draws besides the history: it changes with a snapshot, not with the history
-  const extras = () => [typeof view.outlook === "function" ? view.outlook() : null, typeof view.thresholds === "function" ? view.thresholds() : null];
+  const extras = () => [typeof view.outlook === "function" ? view.outlook() : null, typeof view.thresholds === "function" ? view.thresholds() : null,
+    past.on ? past.at : null, rewindOn()];
 
   function apply(hist, loading) {
     if (dead) return;
@@ -230,10 +247,13 @@ function chartCard(views) {
       outlook = { ...outlook, ahead: span * AHEAD_SHARE, wait: Math.max(0, openedAt + SHEET_MS - performance.now()) };
       if (!(span > 0)) outlook = null;
     }
+    // Rewind: a line at the minute the page shows, and a tap on a point shows the page at that minute
+    const mark = past.on && isNum(past.at) ? past.at + 30 : null;
+    const pick = rewindOn() ? (ts) => rewindTo(ts) : null;
     chart.set({
       t, step: hist?.step_s, range: shownRange, series, unit: view.unit,
       thresholds: typeof view.thresholds === "function" ? view.thresholds() : view.thresholds || [],
-      showThresholds: view.showThresholds, name: view.name, loading, startNote, outlook,
+      showThresholds: view.showThresholds, name: view.name, loading, startNote, outlook, mark, pick,
     });
     const shown = series.filter((se) => se.values.some(isNum));
     const lookFor = outlook ? shown.find((se) => se.key === outlook.key) : null;
@@ -256,6 +276,8 @@ function chartCard(views) {
     const words = [shown.length ? STEP_WORDS[hist?.step_s] || "" : ""];
     if (shown.some((se) => se.kind === "peak") && hist?.step_s > 2) words.push("Peak is the highest moment inside each point.");
     if (hasGap) words.push("Gaps are times with no readings.");
+    if (shown.length && mark !== null && isNum(t[0]) && mark >= t[0]) words.push(`The upright line is ${atWords(past.at)}, the minute the page shows.`);
+    if (shown.length && pick) words.push("Tap a point to see the whole page at that minute.");
     // a part this machine does not have (an SSD sensor, a fan) will never draw a line: say so
     const absent = !shown.length && !loading && typeof view.absent === "function" ? view.absent() : "";
     caption.textContent = absent || words.join(" ").trim();
@@ -305,7 +327,7 @@ function chartCard(views) {
     timer = setTimeout(load, REFRESH_MS[wanted] || 120000);
   }
 
-  load(userRange === null);
+  load(userRange === null && !rewound);
 
   return {
     el,
@@ -625,7 +647,7 @@ function buildBattery(root) {
         ? `Under ${pct(marks(st).battery_health, 1)} health it is worth thinking about a new one. Running on battery always raises a warning, so you know the charger needs a look.`
         : "A separate UPS box between the wall socket and the server would cover short power cuts. Nadi cannot read one, so this view stays empty even if you have one.");
       const onBattery = present && (b.on_ac === false || b.status === "Discharging");
-      hero.set(present ? num(b.pct) : null, "%", onBattery ? "Running on battery" : batteryWords(b));
+      hero.set(present ? num(b.pct) : null, "%", onBattery ? "Running on battery" : past.on ? "Only the charge was kept for this minute" : batteryWords(b));
       banner.hidden = !onBattery;
       if (onBattery) {
         const left = duration(b.time_left_s);
@@ -640,9 +662,9 @@ function buildBattery(root) {
       }
       const ch = b?.charger || null;
       const chBits = [ch?.kind, isNum(ch?.max_w) ? `up to ${num(ch.max_w)}\u00a0W` : null].filter(Boolean).join(", ");
-      source.set(!present ? null : onBattery ? "The battery" : "Wall power", !present ? "" : onBattery ? (ch && ch.online === false ? "The charger is not connected or not giving power." : "") : chBits ? `Charger: ${chBits}.` : "");
+      source.set(!present || past.on ? null : onBattery ? "The battery" : "Wall power", !present ? "" : onBattery ? (ch && ch.online === false ? "The charger is not connected or not giving power." : "") : chBits ? `Charger: ${chBits}.` : "");
       draw.set(isNum(b?.power_w) ? num(b.power_w, 1) + " W" : null,
-        isNum(b?.power_w) ? (onBattery ? "Flowing out of the battery." : "Flowing into the battery.") : present && !onBattery ? "Many batteries report no flow while they are full and plugged in." : "");
+        isNum(b?.power_w) ? (onBattery ? "Flowing out of the battery." : "Flowing into the battery.") : present && !onBattery && !past.on ? "Many batteries report no flow while they are full and plugged in." : "");
       const hl = healthLevel(b?.health_pct, marks(st));
       wear.set(present ? batteryOutlook(st) : null);
       health.set(b?.health_pct, hl, isNum(b?.health_pct) ? pct(b.health_pct, 1) : null,
@@ -849,8 +871,8 @@ function buildNetwork(root) {
       // net.wifi is null when the main network link is not a Wi-Fi one
       wifiNone.hidden = !!w;
       wifiFacts.hidden = signal.hidden = linkFacts.hidden = !w;
-      setText(wifiNone, net.iface ? "This server is not on Wi-Fi. It reaches the network through a cable." : "No network link was found right now.");
-      linkPara.say(w ? "This server is on Wi-Fi. Signal is measured in dBm, and closer to zero is stronger: about −50 is excellent, −70 is weak."
+      setText(wifiNone, past.on ? "The network's link is not kept for a past minute: Rewind keeps how much flowed in and out, not how." : net.iface ? "This server is not on Wi-Fi. It reaches the network through a cable." : "No network link was found right now.");
+      linkPara.say(past.on ? "" : w ? "This server is on Wi-Fi. Signal is measured in dBm, and closer to zero is stronger: about −50 is excellent, −70 is weak."
         : net.iface ? "This server is on a network cable, the steadiest kind of link. Download and upload show how much is flowing through it right now." : "");
       ssid.set(w?.ssid || null);
       band.set(w?.band || null, isNum(w?.freq_mhz) ? `${num(w.freq_mhz)} MHz. 5 GHz is faster, 2.4 GHz reaches further.` : "");

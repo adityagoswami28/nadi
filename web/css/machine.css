@@ -1,0 +1,57 @@
+/* Nadi: Run now (a job's run under its row and in its note) and the server card (Install updates,
+   Restart the server). The buttons, the question and the working pulse are the note's own
+   (.svc-btn, .svc-ask-*, .svc-busy, .ask-dot, .act-line in note.css). Tokens only. */
+
+/* ------------------------------------------------------------------ Run now: the night shift's rows */
+/* a job at work: a still dot at now, and one line under its row that says who started it */
+.run-dot { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--s1); box-shadow: 0 0 0 2px var(--card); }
+.lane-now .run-dot { position: absolute; left: 0; top: 0; transform: translate(-50%, -50%); }
+/* It stands over the chart (the shaded hours, the line of now), so it has a layer of its own and the
+   card's paper behind it: the words are never crossed. The padding is taken back from the margin, so
+   the words stay where they stood. */
+.lane-run {
+  position: relative; z-index: 1; display: flex; align-items: center; gap: 8px; width: fit-content; max-width: 100%;
+  margin: -4px 0 6px calc(var(--name-w) - 8px); padding: 3px 8px; border-radius: var(--r-small); background: var(--card);
+  font-size: 14px; line-height: 1.35; color: var(--ink-2);
+}
+.lane-run > .ico { font-size: 15px; }
+.lane-run[data-run="running"] { color: var(--ink); font-weight: 600; }
+/* a narrow card: the line takes the whole width under the name */
+@container (max-width: 330px) { .lane-run { margin-left: -8px; max-width: calc(100% + 8px); } }
+
+/* Run now: the job's part of the note */
+.job-run { display: flex; align-items: baseline; gap: 9px; font-size: 14.5px; line-height: 1.45; text-wrap: pretty; }
+.job-run > .run-dot { position: relative; top: -1px; }
+.job-run > .ico { position: relative; top: 3px; font-size: 17px; }
+.job-run + .svc-btns { margin-top: 12px; }
+
+/* ------------------------------------------------------------------ the server card */
+.server-card { padding: 0; overflow: hidden; }
+
+/* first its state: up since when, updates waiting, a restart waiting */
+.mc-state { display: grid; gap: 8px; padding: 14px 16px; }
+.mc-state:empty { display: none; }
+.mc-fact { display: flex; align-items: flex-start; gap: 10px; font-size: 14.5px; line-height: 1.4; }
+.mc-fact > .ico, .mc-fact > .mc-mark { flex: none; margin-top: 1px; font-size: 18px; color: var(--ink-2); }
+.mc-fact.is-strong { font-weight: 600; }
+
+/* then each button with what it says */
+.mc-part { padding: 14px 16px 16px; border-top: 1px solid var(--line); outline-offset: -3px; }
+.mc-part[hidden] { display: none; }
+.mc-part.is-arriving { animation: rise-in var(--t-base) var(--ease-out) both; }
+.mc-part > .kicker { margin-bottom: 8px; }
+.mc-line { display: flex; align-items: flex-start; gap: 9px; font-size: 14.5px; line-height: 1.45; text-wrap: pretty; overflow-wrap: anywhere; }
+.mc-line.is-strong { font-weight: 650; }
+.mc-mark { display: inline-flex; flex: none; margin-top: 1px; font-size: 18px; }
+.mc-line > .ico { flex: none; margin-top: 2px; font-size: 17px; color: var(--ink-2); }
+.mc-why { color: var(--ink); }
+.mc-when { color: var(--ink-2); }
+.mc-meta { margin-top: 4px; font-size: 14px; line-height: 1.45; color: var(--ink-2); text-wrap: pretty; }
+.mc-line + .mc-meta { padding-left: 27px; }
+.mc-btns { margin-top: 12px; }
+.mc-busy { min-height: 30px; }
+.mc-busy:focus-visible, .mc-part .svc-ask-title:focus-visible { outline: 2px solid var(--s1); outline-offset: 3px; border-radius: 6px; }
+.mc-for { font-weight: 500; color: var(--ink-2); }
+.mc-part .svc-ask-title { margin-top: 2px; }
+.mc-part .act-line { margin-top: 12px; }
+.mc-who { padding: 12px 16px 14px; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.45; color: var(--ink-2); }

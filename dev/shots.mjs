@@ -24,7 +24,9 @@
 //   --base <url>         where Nadi is served (required)
 //   --out <dir>          where the PNGs and index.html go (required; created if missing)
 //   --scenarios a,b      mock scenarios; each is set with GET /dev/scenario?name=<a>
-//   --views a,b          home,cpu,memory,storage,battery,temperature,network,uptime (default: all)
+//   --views a,b          home,cpu,memory,storage,battery,temperature,network,uptime,logs,rewind (default: all)
+//                        logs = the logs panel over the page, on the first service that has a log
+//                        (one that is down first); where no log may be read, the page alone
 //   --devices a,b        phone,tablet,desktop (default: all)
 //   --themes a,b         light,dark (default: both)
 //   --pw <dir>           folder that holds node_modules/playwright-core (or set NADI_PW)
@@ -34,9 +36,11 @@
 //   --concurrency <n>    pages at once (default 6)
 //   --no-fail            exit 0 even when problems were found
 //
-// Files: <scenario>-<view>-<device>-<theme>.png, and for home also …-full.png (whole page).
-// On a phone the page is four rooms side by side, so home there has no …-full.png: the first
-// file is the first room as the screen shows it, and …-<room>.png is each room from top to bottom.
+// Files: <scenario>-<view>-<device>-<theme>.png, the screen as it first shows. The page is four
+// rooms at every width, so for home there is also …-<room>.png, each room from top to bottom: on a
+// phone the room alone (the rooms stand side by side), from a tablet up the whole page with that
+// room chosen. The rewind view is home turned back: the time bar out on 7 days, the handle on the
+// worst minute it shows, and its rooms the same way (where Rewind is not offered it shows now).
 // Exit code: 0 clean, 1 problems found (console errors, page errors, failed requests, CSP
 // violations, a page that never became ready), 2 could not run at all.
 
@@ -47,7 +51,10 @@ import path from 'node:path';
 import process from 'node:process';
 
 const PLAYWRIGHT_VERSION = '1.66.0';
-const ALL_VIEWS = ['home', 'cpu', 'memory', 'storage', 'battery', 'temperature', 'network', 'uptime'];
+const ALL_VIEWS = ['home', 'cpu', 'memory', 'storage', 'battery', 'temperature', 'network', 'uptime', 'logs', 'rewind'];
+const PAGE_VIEWS = ['home', 'rewind'];      // the whole page with its rooms; the others are one sheet
+// views that are not a #/view of their own: the page, with something opened over it once it is ready
+const OVER_HOME = ['logs'];
 const READY_TIMEOUT_MS = 15000;
 const MAX_ISSUES_PER_PAGE = 25;
 
@@ -216,16 +223,23 @@ async function shootPage(browser, pw, opts, job) {
       });
     });
     const page = await context.newPage();
+    // the logs panel waits out a 429 and asks again (API.md "Logs"); pages at once share the mock's one-a-second limit
+    const logsWait = (url, status) => status === 429 && /\/api\/logs$/.test(new URL(url || 'about:blank', opts.base).pathname);
     page.on('console', (m) => {
+      if (m.type() === 'error' && /status of 429/.test(m.text()) && logsWait(m.location()?.url, 429)) return;
       if (m.type() === 'error') pageIssue('console error', m.text());
       else if (m.type() === 'warning' && listening && result.warnings.length < 10) result.warnings.push(m.text().slice(0, 300));
     });
     page.on('pageerror', (e) => pageIssue('page error', e?.stack?.split('\n').slice(0, 2).join(' ') || String(e)));
     page.on('requestfailed', (r) => pageIssue('failed request', `${r.method()} ${r.url()} (${r.failure()?.errorText || 'failed'})`));
-    page.on('response', (r) => { if (r.status() >= 400) pageIssue('failed request', `${r.request().method()} ${r.url()} (HTTP ${r.status()})`); });
+    page.on('response', (r) => {
+      if (r.status() < 400) return;
+      if (logsWait(r.url(), r.status())) return;
+      pageIssue('failed request', `${r.request().method()} ${r.url()} (HTTP ${r.status()})`);
+    });
 
     // ?theme= before the #/view: the hash must come last in a URL.
-    const url = `${opts.base}/?theme=${job.theme}${job.view === 'home' ? '' : `#/${job.view}`}`;
+    const url = `${opts.base}/?theme=${job.theme}${PAGE_VIEWS.includes(job.view) || OVER_HOME.includes(job.view) ? '' : `#/${job.view}`}`;
     result.url = url;
     try {
       await page.goto(url, { waitUntil: 'load', timeout: READY_TIMEOUT_MS });
@@ -238,7 +252,19 @@ async function shootPage(browser, pw, opts, job) {
     } catch {
       issue('not ready', `html[data-ready="1"] did not appear within ${READY_TIMEOUT_MS / 1000} s; screenshot taken anyway`);
     }
+    if (job.view === 'logs' && result.ready) {
+      // the logs panel, opened the way the page's other parts open it (logs.js openLogs)
+      result.opened = await page.evaluate(async () => {
+        const m = await import(new URL('js/logs.js', document.baseURI).href);
+        const svcs = (await (await fetch('api/now', { cache: 'no-store' })).json()).services || [];
+        const pick = svcs.find((s) => s.logs === true && s.ok === false) || svcs.find((s) => s.logs === true);
+        if (!pick || !m.mayReadLogs({ kind: 'service', key: pick.key })) return null;
+        m.openLogs({ kind: 'service', key: pick.key });
+        return pick.key;
+      }).catch((e) => { issue('logs', e.message.split('\n')[0]); return null; });
+    }
     await page.waitForTimeout(opts.settle);   // let animations finish and a tick or two arrive
+    if (job.view === 'rewind') await rewind(page, result);
 
     // Stop collecting here. To hide the text cursor Playwright adds a <style> to the page,
     // which a strict CSP blocks in WebKit: a violation caused by this tool, not by Nadi.
@@ -248,9 +274,23 @@ async function shootPage(browser, pw, opts, job) {
     try {
       const shot = { scale: opts.scale, caret: 'initial', animations: 'allow' };
       await page.screenshot({ ...shot, path: path.join(opts.out, result.file) });
-      const rooms = job.view !== 'home' ? [] : await page.evaluate(() =>
+      const rooms = !PAGE_VIEWS.includes(job.view) ? [] : await page.evaluate(() =>
         document.documentElement.classList.contains('has-rooms') ? [...document.querySelectorAll('.tab[data-room]')].map((t) => t.dataset.room) : []);
-      if (rooms.length) {
+      const paged = await page.evaluate(() => document.documentElement.classList.contains('is-paged'));
+      if (rooms.length && !paged) {
+        // From a tablet up the chosen room shows under a strip of tabs and the page scrolls: one
+        // picture of the whole page for each room, taken from the top.
+        for (const room of rooms) {
+          listening = true;
+          await page.locator(`.tab[data-room="${room}"]`).click();
+          await page.evaluate(() => window.scrollTo(0, 0));
+          await page.waitForTimeout(600);
+          listening = false;
+          const file = shotName(job).replace(/\.png$/, `-${room}.png`);
+          await page.screenshot({ ...shot, path: path.join(opts.out, file), fullPage: true });
+          result.roomFiles.push({ room, file });
+        }
+      } else if (rooms.length) {
         // A phone shows the page as rooms, and the page itself does not scroll: go to each room by
         // its tab and make the window as tall as the room, so one picture holds all of it. The
         // page is listened to again while it moves between rooms.
@@ -271,7 +311,7 @@ async function shootPage(browser, pw, opts, job) {
           result.roomFiles.push({ room, file });
           await page.setViewportSize({ width, height });
         }
-      } else if (job.view === 'home') {
+      } else if (PAGE_VIEWS.includes(job.view)) {
         result.fullFile = shotName(job, true);
         await page.screenshot({ ...shot, path: path.join(opts.out, result.fullFile), fullPage: true });
       }
@@ -286,6 +326,36 @@ async function shootPage(browser, pw, opts, job) {
   }
   result.ms = Date.now() - started;
   return result;
+}
+
+/**
+ * Turn the page back: open the time bar, choose 7 days and press the worst mark on its strip (a
+ * minute that was kept, so the moment is there). Where Rewind is not offered the page shows now.
+ */
+async function rewind(page, result) {
+  try {
+    if (!(await page.locator('#rewind-btn').isVisible())) {
+      result.warnings.push('Rewind is not offered here: the page shows now');
+      return;
+    }
+    await page.locator('#rewind-btn').click();
+    await page.locator('.tb-range [data-range="7d"]').click();
+    await page.waitForTimeout(900);
+    const box = await page.evaluate(() => {
+      const marks = ['crit', 'warn', 'watch', 'ok'].map((lv) => document.querySelector(`.tb-mark[data-level="${lv}"]`)).filter(Boolean);
+      const r = marks[0]?.getBoundingClientRect();
+      return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+    });
+    if (!box) {
+      result.warnings.push('Rewind has no minute kept yet: the page shows now');
+      return;
+    }
+    await page.mouse.click(box.x, box.y);
+    await page.waitForSelector('html[data-rewound]', { state: 'attached', timeout: 5000 });
+    await page.waitForTimeout(1200);
+  } catch (e) {
+    result.issues.push({ kind: 'rewind', text: e.message.split('\n')[0], count: 1 });
+  }
 }
 
 async function runPool(jobs, limit, worker) {

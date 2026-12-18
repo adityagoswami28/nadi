@@ -1,0 +1,96 @@
+/* Nadi: the Running room's 1.5 parts (web/js/running.js): Open, the services Nadi found by itself,
+   and the containers. Colours and timings come only from the tokens of app.css and motion.css. */
+
+/* ------------------------------------------------------------------ Open, on a row or a tile */
+/* quiet, like a link in the text, but a full 44 px for a thumb */
+.open-link {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 44px; padding: 0 10px;
+  border-radius: 99px; font-weight: 650; font-size: 14px; line-height: 1; color: var(--accent-ink);
+  transition: background-color var(--t-quick) var(--ease-out);
+}
+.open-link .ico { flex: none; font-size: 15px; }
+@media (hover: hover) { .open-link:hover { background: var(--wash); } }
+.open-link:active { background: var(--wash); }
+.open-link:focus-visible { outline-offset: -2px; }
+
+/* on a lamp: right under its name, small, and still a 44 px target. Its box reaches over the lamp's
+   own empty bottom edge and a few pixels into the shelf's padding below (where nothing can be
+   pressed), so a lamp with Open is only a line taller than one without, never a whole row. */
+.lamp:has(> .lamp-open) { flex-direction: column; }
+.lamp:has(> .lamp-open) > .lamp-btn { min-height: 0; padding-bottom: 0; }
+.lamp-open { position: relative; z-index: 1; align-self: center; min-height: 44px; margin: -6px 0 -8px; padding: 0 10px; font-size: 14px; }
+/* on a door's tile: under its words */
+.door-open { align-self: flex-start; margin: -6px 0 -8px -10px; }
+.door.has-note .door-open { margin: -12px 0 6px 2px; }
+
+/* ------------------------------------------------------------------ found by Nadi */
+.lamp-new {
+  display: inline-block; margin-top: 3px; padding: 2px 7px; border-radius: 99px;
+  font: 650 11px/1.2 var(--font-sans); letter-spacing: .06em; text-transform: uppercase;
+  color: var(--accent-ink); background: color-mix(in srgb, var(--s1) 13%, transparent);
+}
+.lamp[data-level="watch"] .lamp-art { color: var(--watch); }
+.lamp[data-level="watch"] .lamp-state { color: var(--watch); }
+/* the found ones stand after the named ones, under a small label */
+.lamps-sub { grid-column: 1 / -1; margin: 6px 4px 0; padding: 12px 6px 2px; border-top: 1px solid var(--line); }
+.lamps-sub .kicker { font-size: 11px; }
+.lamps > .lamps-more { padding-top: 4px; }
+
+/* ------------------------------------------------------------------ containers */
+.ctr-say { display: flex; gap: 10px; padding: 14px 16px; font-size: 14.5px; line-height: 1.45; text-wrap: pretty; overflow-wrap: anywhere; }
+.ctr-say .ico { flex: none; margin-top: 1px; font-size: 20px; }
+.ctr-say[data-level="ok"] .ico { color: var(--ink-2); }
+.ctr-say[data-level="warn"] { font-weight: 550; }
+.ctr-say + .rows:not([hidden]) { border-top: 1px solid var(--line); }
+
+.row.ctr { flex-direction: column; gap: 0; }
+.ctr-name { overflow-wrap: anywhere; }
+.ctr .row-meta { font-size: 13px; }
+/* Open stands at the end of the line of facts, on the right, where the row has room: no line of its own.
+   The facts keep clear of it. */
+.row.ctr:has(> .ctr-open) { position: relative; }
+.row.ctr:has(> .ctr-open) .row-meta { padding-right: 76px; }
+.ctr-open { position: absolute; right: 6px; bottom: 3px; z-index: 1; display: flex; }
+.ctr-more { font-size: 14px; color: var(--ink-2); }
+
+/* ------------------------------------------------------------------ in the note */
+.note-extra { margin-top: 15px; }
+.note-extra.is-arriving { animation: rise-in var(--t-base) var(--ease-out) both; }
+
+/* Open: a quiet button in the note's row of quiet things, beside "See the logs" (note.js); the host it
+   leads to and the plain words that go with it stand under the row */
+.note-open-slot { display: contents; }
+.note-open .ico { color: var(--accent-ink); }
+.note-open-host { font: 500 13px/1.45 var(--font-mono); color: var(--ink-2); overflow-wrap: anywhere; }
+.note-open-say { display: flex; gap: 7px; margin-top: 9px; font-size: 14px; line-height: 1.45; color: var(--ink-2); text-wrap: pretty; }
+.note-open-say .ico { flex: none; margin-top: 1px; font-size: 17px; }
+
+/* the lines to paste into the settings, and Copy */
+.paste-say { margin-top: 14px; font-size: 14px; line-height: 1.45; text-wrap: pretty; }
+.note-extra > .paste-say:first-child { margin-top: 0; }
+.paste-lines {
+  margin: 8px 0 12px; padding: 10px 12px; border-radius: var(--r-small); background: var(--wash);
+  font: 500 13px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all;
+}
+.paste-lines:focus { outline: none; }
+button.paste-copy { display: inline-grid; }
+.paste-copy[data-face="copy"] > [data-for="copy"], .paste-copy[data-face="copied"] > [data-for="copied"] { opacity: 1; transform: none; }
+.paste-copy .ico { font-size: 17px; }
+
+/* ------------------------------------------------------------------ the shelf, by the width of its stack */
+/* from a tablet up a stack is a container (rooms.css). Four lamps a row where it is 360 px or more
+   (a laptop's stack from 1280 px, a tablet's at 900 px), three where it is narrower: never two to a
+   row, which made the shelf a whole screen tall. The names then have a little less room each side. */
+@container (min-width: 280px) and (max-width: 359.98px) {
+  .lamps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (min-width: 360px) and (max-width: 479.98px) {
+  .lamps { grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 6px; }
+  .lamp-btn { padding-left: 3px; padding-right: 3px; }
+}
+/* a laptop under 1180 px: the room is one column (rooms.css), so the stack is no container. Its shelf
+   is the width of the room: as many lamps a row as fit at 82 px, six at 1024 px */
+@media (min-width: 1024px) and (max-width: 1179.98px) {
+  .lamps { grid-template-columns: repeat(auto-fill, minmax(82px, 1fr)); }
+  .lamp-btn { padding-left: 3px; padding-right: 3px; }
+}

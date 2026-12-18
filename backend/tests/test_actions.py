@@ -694,7 +694,7 @@ class SettingsTests(unittest.TestCase):
         first = actions.check_settings(None)
         first["allow"].append("you@example.com")
         self.assertEqual(actions.check_settings(None), {"allow": [], "serve": False, "agent": None,
-                                                        "demos": None})
+                                                        "demos": None, "logs": None, "machine": None})
 
 
 if __name__ == "__main__":

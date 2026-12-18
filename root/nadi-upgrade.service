@@ -1,0 +1,27 @@
+# Nadi's "Install updates" (API.md "The server card"). Installed by ./deploy.sh root-setup into
+# /etc/systemd/system, removed by ./deploy.sh root-setup undo.
+#
+# A root oneshot, started only on demand (it has no [Install] section, so nothing starts it at
+# boot). Nadi starts it with `systemctl start --no-block`, through a polkit rule that names this
+# unit and nothing else. It runs `apt-get update` and `apt-get upgrade` (never dist-upgrade, never
+# removes a package, keeps config files you changed) and writes its result to
+# /var/lib/nadi/upgrade.json, which Nadi reads. While it works, systemd calls it "activating":
+# that, not the file, is how Nadi knows it runs. Its own unit means losing the page, or Nadi,
+# does not stop it.
+
+[Unit]
+Description=Install updates (asked from Nadi)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/nadi/nadi-upgrade.py
+# /var/lib/nadi, made by systemd for this unit: 0755, so Nadi's account may read the result.
+StateDirectory=nadi
+StateDirectoryMode=0755
+# apt itself may take long on a slow line; this is the ceiling, not the usual time.
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

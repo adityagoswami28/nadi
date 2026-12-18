@@ -1,10 +1,10 @@
 # Nadi
 
-A health page for a home Linux server. It reads. If you switch them on, it can also do three things: ask a coding agent to look into something that failed, stop a demo server you left running, and start, stop or restart a service you named. *Nadi* (नाड़ी) is Sanskrit for pulse.
+A health page for a home Linux server. It reads, and it can show the server as it was at any minute of the last days. If you switch them on, it also has buttons. They ask a coding agent to look into something that failed, stop a demo server you left running, start, stop or restart a service you named, run a scheduled job now, install updates, restart a Docker container and restart the server. The people you allow can also read a service's logs. *Nadi* (नाड़ी) is Sanskrit for pulse.
 
 https://github.com/user-attachments/assets/e6855996-13f8-4288-a423-cc561c4f377d
 
-A 48-second look at Nadi on a laptop and a phone, with music. The desk is a 3D scene. Both screens show the real page, fed with invented data. The same film as a file: [`docs/media/nadi-film.mp4`](docs/media/nadi-film.mp4). It was filmed with version 1.3, so the start, stop and restart buttons in a watched service's note are not in it.
+A 48-second look at Nadi on a laptop and a phone, with music. The desk is a 3D scene. Both screens show the real page, fed with invented data. The same film as a file: [`docs/media/nadi-film.mp4`](docs/media/nadi-film.mp4). It was filmed with version 1.3. The buttons of a watched service and everything version 1.5 added are not in it.
 
 ## What you see
 
@@ -16,14 +16,18 @@ One page that answers "is my server all right?" at a glance, on a phone.
 - **Six vitals.** CPU, memory, storage, battery, temperature and network. Open one for its history (live, 1 hour, 24 hours, 7 days, 30 days) and notes that say in plain words what the numbers mean.
 - **An outlook.** The day the main disk will be full if it keeps growing as it has, and how much of its capacity the battery loses in a year. Nadi works both out from its own history.
 - **A record.** The last 30 days, one mark for each day, with the share of the time the server was up. Gaps of 3 minutes or more are listed with their times. The record tells a server that was off from a server that was up while Nadi was not watching.
-- **Services.** The systemd units and health addresses you asked it to watch.
+- **Services.** The systemd units and health addresses you asked it to watch. With `[discover]`, also the services of your own account that the settings do not name, marked "New" for a week. Nadi only shows those. It raises no alarm about them and gives them no buttons.
+- **Open links.** A service or a door whose own page you can open gets an Open link. The address comes from the settings or from what Tailscale Serve already publishes on the server. Nadi never guesses one.
+- **Containers.** The Docker containers, with their state, memory and restarts, and a Restart button if you want one. A container that should run and does not, or that restarted 3 times in 10 minutes, is a problem in the verdict.
+- **Logs.** "See the logs" in the note of a service or a job opens its newest lines, for the people you allow. Logs can hold secrets, so nobody else gets them, and Nadi never keeps them.
 - **Doors.** The ways into the server, such as SSH, and whether each one is open.
 - **Shares.** The network folders (Samba shares) you named, whether each one can be opened, and a link that opens it on the device you hold. Only there when the settings file lists some.
-- **Jobs and updates.** Your scheduled jobs: when each last ran, whether it worked, when it runs next. Pending updates, and whether a restart is waiting.
+- **Jobs and updates.** Your scheduled jobs: when each last ran, whether it worked, when it runs next. A job you mark can be started now. Pending updates, and whether a restart is waiting. The server card can install the updates and restart the server, and it offers the restart only while the server would come back by itself.
+- **Rewind.** The clock button in the top bar opens a time bar at the bottom of the screen. Drag its handle, or step back and forward by 1 or 15 minutes, over the last hour, day or week. The whole page then shows the server as it was at that minute. The lotus, the verdict, the services, the jobs, the containers and the busiest programs all show the past. A "past" mark replaces "live". No button acts in the past. "See the logs" stays, and shows the lines up to that minute. Escape or "Back to now" returns to the present.
 - **A journal.** What happened and when: a start, a service that went down and came back, a switch to battery power.
 - **Programs.** The busiest ones by CPU or memory. Names only, never command lines. A program that belongs to a watched service shows that service under its name, so two programs called `python3` can be told apart.
 
-Light and dark themes follow the device, and there is a switch. On a phone the page is four short screens side by side: Pulse, Running, Journal and Doors. Swipe between them, or tap a tab at the bottom. A tablet or a desktop shows everything as one page.
+Light and dark themes follow the device, and there is a switch. The page is four rooms at every width: Pulse, Running, Journal and Doors. On a phone they stand side by side. Swipe between them, or tap a tab at the bottom. On a tablet or a desktop the tabs stand at the top of the room. On a desktop the lotus and the verdict stay in a column on the left while the room on the right scrolls. A tab shows the level's icon when its room holds a problem.
 
 Opened at its https address, the page keeps a copy of itself and of the last reading on the device. It then opens without the network, shows that last reading at once, and says plainly when the server cannot be reached.
 
@@ -132,11 +136,37 @@ If the settings file names a `token_file` or a `chat_file` for alerts, the scrip
 
 On the server: `systemctl --user status nadi` and `journalctl --user -u nadi`.
 
-A user service starts at boot only when "lingering" is on for your user. The deploy tells you when it is off. Turning it on is a single command on the server: `sudo loginctl enable-linger "$USER"`. That command and the one for the https address below are the only two steps that need admin rights. You run each once, by hand. The deploy never runs sudo.
+A user service starts at boot only when "lingering" is on for your user. The deploy tells you when it is off. Turning it on is a single command on the server: `sudo loginctl enable-linger "$USER"`. That command and the one for the https address below are the only two steps that need admin rights. You run each once, by hand. The deploy never runs sudo. The root helper below is the one exception, and only when you ask for it.
+
+### The root helper
+
+Run now on a system job, Install updates, Restart the server and the containers need root, which Nadi does not have. Nadi still never runs as root. Instead, one command installs a few small root services and a polkit rule:
+
+```sh
+./deploy.sh root-setup        # shows every file and the one sudo command, then runs it
+./deploy.sh root-setup undo   # removes all of it
+```
+
+The script builds everything on your computer and prints it. It copies one package to the server and then runs one `sudo` command over `ssh -t`, so you type your password once, on the server. The command calls `/usr/bin/sudo` by its full path, and the root part runs with an empty environment and a fixed `PATH`. Root opens the package without following a link and reads it only when it is a plain file of at most 8 MB. A link, a pipe or a device is refused. Then it compares the package's SHA-256 with the one that was printed, and it unpacks the package only when they match. It installs:
+
+- `/etc/systemd/system/nadi-upgrade.service` and `/usr/local/lib/nadi/nadi-upgrade.py`: `apt-get update` and `apt-get upgrade`, never `dist-upgrade`, never removing a package, keeping config files you changed. The result goes to `/var/lib/nadi/upgrade.json`.
+- the containers' helper units from `root/`, when `[containers]` is on. The helper writes `/run/nadi/containers.json`, which root and the primary group of Nadi's account may read. root-setup finds that group on the server (`id -gn`) and writes it into the unit. It makes no group of its own, so nobody has to log in again.
+- `/etc/polkit-1/rules.d/50-nadi.rules`, made from your settings. It lets the account Nadi runs as start exactly these system units: the jobs with `run = true`, `nadi-upgrade.service` when `upgrade` is on, and `nadi-docker-restart@<id>.service` when `[containers] restart` is on, where `<id>` is a container's full 64-character id. With `restart` on it may also restart the server. It may not stop a unit, start any other unit, or do anything else. The new rule is written beside the old one and then renamed over it, so polkit never reads half of it.
+- `/usr/local/lib/nadi/granted.sha256`, the SHA-256 of that rule, which anyone may read. Every normal deploy works out the rule your settings ask for and compares the two, without sudo. When you have changed a setting and not run root-setup again, the deploy says the server still allows the old rule.
+
+After installing, it asks polkit whether the rule works: whether the account may start each named unit and whether it is refused another one.
+
+What this changes about safety: polkit cannot tell which program of an account is asking. So after root-setup, any program that runs as Nadi's account can start those few units and restart the server. Before, that needed your password. The rule names the units one by one. It cannot install a package or run a command of its own choosing. Run root-setup again after you change these settings, and the rule changes with them.
+
+polkit also cannot limit how a unit is started. systemd tells it the unit and the verb ("start"), not the job mode. So a program running as Nadi's account could start one of those units in a mode such as `flush` or `replace-irreversibly`, which cancels other jobs that systemd has queued. Nadi itself always starts them in the plain mode.
+
+What root-setup protects is the package on its way to root, not an account that is already taken over. A program that already runs as your account on the server could catch the sudo password as you type it, whatever this script does. If you think that has happened, do not run root-setup from that account.
+
+Restart the server is only offered while the server would come back by itself. Nothing on the root disk may be encrypted, and no line of `/etc/crypttab` may wait for a passphrase at boot, since nobody would be there to type it. Every other drive in `/etc/fstab` must have `nofail` or `noauto`. Nadi checks these every 5 minutes, from files any account may read.
 
 ## Off until you switch it on
 
-Four parts of Nadi do nothing until the settings file asks for them. Each example below is the smallest that works. Every key is in [docs/settings.md](docs/settings.md).
+Most parts of Nadi beyond the readings do nothing until the settings file asks for them. Each example below is the smallest that works. Every key is in [docs/settings.md](docs/settings.md).
 
 ### Alerts
 
@@ -199,6 +229,55 @@ buttons = ["start", "stop", "restart"]
 
 The note offers what fits the moment: Start while the service is down, Restart and Stop while it runs. Start is one press. Stop and Restart ask first. Only services with `scope = "user"` can have buttons, because a system service needs root and Nadi does not have it.
 
+### Found services, Open links and Rewind
+
+Three tables that need nothing else:
+
+```toml
+[discover]            # list the services of your own account that the settings do not name
+
+[open]
+serve = true          # an Open link for every page Tailscale Serve publishes
+
+[rewind]
+keep_days = 7         # how far back the page can go, 1 to 30 days
+```
+
+`[discover]` looks every 5 minutes. A service counts when its unit file sits in your own systemd folders and it is enabled or running. A one-shot unit, a unit a timer starts and a demo are left out. `[open]` reads `tailscale serve status --json` every 5 minutes. A service or a door can also get a link by hand with `open = "…"` in its entry. Rewind keeps one compressed moment a minute in Nadi's own history file, about 0.7 KB, so 7 days come to about 7 MB. The history starts when you switch it on.
+
+### Logs, Run now and the server card
+
+```toml
+[actions]
+allow = ["you@example.com"]
+
+[actions.logs]
+lines = 80            # how many lines the panel shows
+
+[actions.machine]
+upgrade = true        # "Install updates": apt-get upgrade, never dist-upgrade
+restart = true        # "Restart the server"
+
+[[jobs]]
+key = "backup"
+label = "Nightly backup"
+scope = "user"
+unit = "backup"
+run = true            # "Run now" in the job's note
+```
+
+Logs come from `journalctl`. A system unit's logs need an account that may read the system journal, such as a member of the `adm` group. Run now on a `user` job needs nothing more. A `system` job, Install updates and Restart the server need [the root helper](#the-root-helper).
+
+### Containers
+
+```toml
+[containers]
+restart = true
+what = { photo-db = "The photo library's database" }
+```
+
+Only root may ask Docker, so the list needs [the root helper](#the-root-helper). Its service asks Docker every 30 seconds and writes the list to `/run/nadi/containers.json`. Nadi reads that file and each container's memory from its cgroup. `what` gives a container a line that says what it is for.
+
 ### The https address
 
 Tailscale Serve gives Nadi an https address inside your tailnet. Serve takes the https request and passes it to Nadi at `127.0.0.1`. The plain http address keeps working.
@@ -236,7 +315,11 @@ All settings live in one TOML file. The service reads the file named in `NADI_CO
 | `[ping]` | The address to ping to see whether the internet answers |
 | `[thresholds]` | The marks behind the verdict: how hot is too hot, how full is too full, how many days before a full disk is worth a word |
 | `[alerts]` | Off without it. Which level is worth a message, the link a message opens, and one `[[alerts.to]]` block for each Telegram chat or ntfy topic |
-| `[actions]` | Off without it. `allow` (the Tailscale logins that may press a button), `[actions.agent]` (the `t3` program and the project a thread starts in) and `[actions.demos]` (the folders where demo servers live). The buttons of a service are set with `buttons` in its `[[services]]` entry |
+| `[actions]` | Off without it. `allow` (the Tailscale logins that may press a button), `[actions.agent]` (the `t3` program and the project a thread starts in), `[actions.demos]` (the folders where demo servers live), `[actions.logs]` (who may read logs, and how many lines) and `[actions.machine]` (Install updates, Restart the server). The buttons of a service are set with `buttons` in its `[[services]]` entry, Run now with `run` in a `[[jobs]]` entry |
+| `[discover]` | Off without it. Lists the services of your own user that the settings do not name, marked "New" |
+| `[open]` | Off without it. An Open link for each page Tailscale Serve publishes. `open` in a `[[services]]` or `[[doors]]` entry gives one by hand |
+| `[containers]` | Off without it. The Docker containers, with a Restart button if you want one. Needs `./deploy.sh root-setup` |
+| `[rewind]` | Off without it. How many days the page can be dragged back in time |
 | `[deploy]` | Read only by `deploy.sh`: `ssh_host`, `check`, `name`, `https`, `closed` |
 
 Every key, with its default, is in [docs/settings.md](docs/settings.md). [`nadi.example.toml`](nadi.example.toml) is a commented file to copy.
@@ -253,11 +336,13 @@ What it does:
 - **The page loads nothing from other sites.** Fonts, icons and scripts are served by Nadi, and a content security policy forbids anything else.
 - **It shows program names, never command lines**, because command lines can hold passwords and tokens.
 - **It keeps alert secrets out of the settings file.** A bot token lives in a file on the server that only your user can read, and the settings file holds the path. The deploy tells you when other accounts can read that file.
-- **It runs as an ordinary user, not root**, as a systemd user service. The unit caps its memory (256 MB), its CPU (half of one thread) and its number of processes, and blocks new privileges and unusual system calls.
+- **It runs as an ordinary user, not root**, as a systemd user service. The unit caps its memory (256 MB), its CPU (half of one thread) and its number of processes, and blocks new privileges and unusual system calls. What needs root goes through a few small root units that you install yourself, described in [The root helper](#the-root-helper).
+- **A service Nadi found by itself can only be looked at.** With `[discover]`, the page lists the services of your own user that the settings do not name. Such a service gets no button, no alert, no journal line and no place in the verdict, even when it crashes. Its lamp and its note say how it is, and that is all. Its note shows the lines to paste into the settings file. Once you paste them, it is a watched service like any other. Nadi passes a found unit's name to `systemctl` as one argument and only when it looks like a unit's name. Its description is someone else's text. Nadi shows it and never runs it.
+- **An Open link comes from you or from Tailscale Serve, never from a guess.** A link is either an `open = "…"` you wrote in the settings, or the address Serve already publishes for a local port that Nadi can match to a service, a probe or a container. Nadi never offers its own address and never makes one up. Open links are hidden while the page shows the past, since they would open the present.
 
 ### The buttons
 
-With `[actions]` in the settings file the page can gain buttons. `[actions.agent]` puts "Ask an agent" on a thing that has failed. `[actions.demos]` adds a list of demo servers, each with "Stop", and "Start" for a service that was stopped from the page. `buttons` in a `[[services]]` entry puts "Start", "Stop" or "Restart" in that service's note. `POST /api/act/agent`, `POST /api/act/demo` and `POST /api/act/service` are the only requests Nadi answers that are not a `GET` or a `HEAD`. All pass the same checks before Nadi looks at what they ask:
+With `[actions]` in the settings file the page can gain buttons. `[actions.agent]` puts "Ask an agent" on a thing that has failed. `[actions.demos]` adds a list of demo servers, each with "Stop", and "Start" for a service that was stopped from the page. `buttons` in a `[[services]]` entry puts "Start", "Stop" or "Restart" in that service's note. `run = true` on a job adds "Run now", `[actions.machine]` adds "Install updates" and "Restart the server" to the server card, and `[containers] restart = true` adds "Restart" to a container. The `POST /api/act/…` requests behind them (`agent`, `demo`, `service`, `job`, `machine`, `container`) are the only requests Nadi answers that are not a `GET` or a `HEAD`. All pass the same checks before Nadi looks at what they ask, and so does `GET /api/logs`:
 
 - **Only the people in `allow` may press a button.** `allow` is a list of Tailscale logins. An empty list means nobody. A device with a tag in place of an owner, such as a server or a container, is never allowed.
 - **Nadi asks Tailscale who is pressing.** A request that arrives straight over the tailnet is looked up with `tailscale whois` and the address it came from. A request that arrives through Tailscale Serve, at the https address, carries the header `Tailscale-User-Login`. Serve sets that header itself and removes it from anything the browser sent. When Nadi cannot tell who is asking, the answer is no.
@@ -285,6 +370,24 @@ The buttons of a service can do this and nothing else:
 - **Nadi never offers them for itself.** It reads from the kernel which unit it runs in.
 - **A stop is remembered as meant.** The page says who stopped the service, and Nadi raises no problem and sends no alert until the service has run again. One press runs at a time, and each is written in the journal with the name of who asked.
 
+Logs can be read like this and no other way:
+
+- **Only the people in `allow` may read them, with `[actions.logs]` on.** Logs often hold what the rest of the page never shows: a token in a crash, an address with a key in it, a file name. So the logs ask for the same checks as a button, `X-Nadi-Action` header included. Everyone else gets `403`, and the page offers them no "See the logs".
+- **The request names a service or a job by its key.** Nadi looks the key up in its own lists, the settings and the services it found, and takes the unit from there. Two parts of a request can reach `journalctl`: a cursor that must match journald's own format exactly, and a time that must be a plain number. Nadi reads at most the number of lines `[actions.logs]` sets (80 unless you change it), for at most 5 seconds, with 2 requests at once and one a second for each person.
+- **Logs are never kept.** The answer has `Cache-Control: no-store`. The page holds them only while the panel is open, never in localStorage or the service worker. Nadi never writes them into the journal, an alert or Rewind's history. A line is cleaned of terminal codes and control characters and cut to 500 characters before it leaves the server.
+
+"Restart" on a container can do this and nothing else:
+
+- **It restarts one container from Nadi's own list, by its id.** Nadi cannot talk to Docker, so a root helper writes the list of containers to a file every 30 seconds. The request names a container. Nadi looks the name up in that list and starts the root unit `nadi-docker-restart@<id>.service`, where `<id>` is the container's full 64-character id from the list, never the name. The root unit checks the id again against Docker and restarts that container or none.
+- **It is offered only while the list is fresh.** With the helper's file older than 90 seconds, missing or unreadable, no container has the button.
+
+Run now, Install updates and Restart the server can do this and nothing else:
+
+- **Run now starts a job you marked with `run = true`.** It runs `systemctl [--user] start --no-block` for the service of that job's timer, with the unit from the settings. A job that is running already is not started twice.
+- **Install updates starts one fixed root unit.** `nadi-upgrade.service` runs `apt-get update` and `apt-get upgrade`, never `dist-upgrade`, never removing a package. Nadi waits for nothing and reads the result from a file the unit writes.
+- **Restart the server asks twice and checks first.** The card asks "Restart the server?", then "Restart now". It is offered only while the server would come back by itself: nothing encrypted on the root disk, no line of `/etc/crypttab` that waits for a passphrase, and `nofail` or `noauto` on every other drive in `/etc/fstab`. Nadi checks that every 5 minutes. When a check fails, the card says which, and there is no button. Nadi restarts only when systemd says plainly that it may (no password prompt, no "challenge"). No restart while updates install, and at most one in 10 minutes, remembered across a restart of Nadi.
+- **One press at a time,** shared with every other button, and each is written in the journal with who asked. A system job, Install updates, Restart the server and the container restart need the polkit rule from [The root helper](#the-root-helper), which names each unit one by one.
+
 What it does not protect against:
 
 - **Anyone who can reach a listed address can read everything on the page**: the host name, the names of programs, users and services, network names and addresses, the shares you listed with their login names, and the devices in your tailnet. There are no accounts and no partial views for reading. Do not list an address that people you do not trust can reach, and do not put Nadi behind a public reverse proxy, a forwarded router port or Tailscale Funnel.
@@ -302,6 +405,9 @@ What it does not protect against:
 - **A stop is abrupt and often final.** A program that has not ended 5 seconds after `SIGTERM` is killed with whatever it had not saved. Nadi cannot start a plain program again, because it does not know how it was launched.
 - **Some demos are never listed.** Nadi goes by the working folder. A program that was started from outside the roots, or that moved to another folder after it started, is not in the list. Neither is one that listens only on UDP or on a socket file.
 - **The list is part of the page.** Everyone who can read the page sees the demos' names, project folders and ports. Only the people in `allow` get a button.
+- **An Open address is part of the page too.** Every `open = "…"` in the settings, and every address Nadi finds through Tailscale Serve, is shown to everyone who can read the page. Never put a token, a password or a secret path in one.
+- **Logs show what the programs wrote.** Whoever is in `allow` can read the logs of every watched and found service and every job, secrets in them included. Name only people you would show those logs to.
+- **A program running as Nadi's account can do what the buttons do.** polkit cannot tell Nadi from another program of the same account. After root-setup such a program can run those jobs, install updates, restart those containers and restart the server, without asking you. [The root helper](#the-root-helper) says more.
 - **Alerts leave the server.** A message passes through Telegram's servers or through the ntfy server you name. On the public ntfy server, anyone who knows the topic's name can read it.
 - **It runs as your user**, so a bug in Nadi could read what your user can read. A user service cannot use the stronger systemd sandbox options, such as a private view of the file system. `nadi.service` lists which ones were tried and why they are left out.
 - **It does not inspect your firewall.** An open door means something is listening on that port, not that the firewall lets it through.
@@ -340,8 +446,10 @@ If you have no private network, bind to `127.0.0.1` only and look at the page th
 
 - **Backend** (`backend/nadi/`): Python standard library only. `collect.py` reads `/proc` and `/sys` every 2 seconds. `slow.py` runs the checks that need another program, each on its own slower timer. `rules.py` turns the readings into the verdict, using the marks in `[thresholds]`. `events.py` writes the journal. `store.py` keeps the last hour in memory and one row a minute in SQLite for 90 days. `server.py` serves the API, the live stream (server-sent events) and the page.
 - **What 1.1 adds to the backend**, one module each. `forecast.py` works out the outlook and `uptime.py` the record, once an hour, from the history `store.py` already keeps. `alerts.py` gets the journal's new entries from the sampler and sends them from its own thread, so a slow Telegram never holds up a reading. `brief.py` turns the snapshot into one or two spoken sentences when `/api/brief` is asked. `who.py` asks Tailscale who a request comes from. `actions.py` checks the issue key, writes the prompt and starts the T3 Code thread. Inside the service it starts the `t3` program as its own short systemd unit with `systemd-run --user`, because the service's sandbox does not suit that program. `demos.py` finds the demo servers and stops or starts one. It reads the kernel's list of listening sockets, then looks through `/proc` for the processes of its own account that hold them, in each one's `status`, `fd`, `cwd`, `stat` and `cgroup`. Before a signal it takes a handle on the process (a pidfd) where the kernel has one, checks the process again and sends the signal through the handle. The signal then cannot land on another process that got the same number in between.
+- **Rewind** (`rewind.py`, 1.5). The sampler hands it every 2-second snapshot. Over a minute it adds up each CPU thread's load and keeps the snapshot with the worst verdict. When the history writes the minute's row, it asks `rewind.py` for that minute's moment. The moment goes into a `moment` table in the same SQLite transaction. A moment holds the verdict, the threads' average loads, the services, doors, shares, jobs and containers, and the six busiest programs. It is stored by column (each field's name once), compressed with zlib from a preset dictionary. That comes to about 650 bytes a minute, 800 on a bad one. The verdict's level also goes into a column of its own, so the strip for 7 days is one grouped SQL query that never opens a row (about 6 ms on 10,080 rows). `/api/moment` puts the moment back together in the shape of `/api/now`, with the vitals from that minute's history row and the labels from the live snapshot. It also marks which of the moment's services and jobs have logs that can be read, as `/api/now` does. A service that is not in the live list any more has none, since the logs are asked for by a live key.
+- **What 1.5 adds to the backend**, one module each. `discover.py` asks `systemctl --user show` once every 5 minutes for every loaded service and keeps the ones of your own. `links.py` turns Tailscale Serve's JSON into links. Each handler that passes requests to a local port gives a link for that port, and the port is matched to a service through the socket table and `/proc/<pid>/cgroup`. `logs.py` checks the request and runs `journalctl` with a fixed argument list, for a unit taken from Nadi's own lists. `containers.py` reads the root helper's file, decides which containers are listed and which are trouble, and starts the restart unit by the container's full id. `machine.py` starts the jobs and the updates unit through systemd and reads `/proc/mounts`, `/etc/fstab` and `/etc/crypttab` to decide whether a restart is safe. The root side is in `root/`: the containers helper, the updates program and three systemd units. `./deploy.sh root-setup` installs them with a polkit rule made from your settings.
 - **Page** (`web/`): plain HTML, CSS and ES modules. No framework and no build step. The fonts are in the repo. `web/sw.js` is the service worker. The server sends it as `/sw.js` with two lines in front: a build mark, and the list of the page's files. The mark changes when any file of the page changes, which is how a browser learns after a deploy that its saved copy is old. The worker saves the page's files. It never saves or answers an `/api/` request.
-- **Cost**: version 1.0 used about 30 MB of memory and under 1 % of one CPU thread on the one machine it has run on. Version 1.1, with alerts, the agent button and the demo list all switched on, measured 31 to 35 MB and 0.6 % of one CPU thread on the same machine with no page open. It adds no timer faster than once an hour and runs no new program on a timer. The demo list is read from `/proc` inside the 30 second check that already looked at the doors. Nadi asks systemd for a service's description once, when it first sees the service.
+- **Cost**: version 1.0 used about 30 MB of memory and under 1 % of one CPU thread on the one machine it has run on. Version 1.1, with alerts, the agent button and the demo list all switched on, measured 31 to 35 MB and 0.6 % of one CPU thread on the same machine with no page open. It adds no timer faster than once an hour and runs no new program on a timer. The demo list is read from `/proc` inside the 30 second check that already looked at the doors. Nadi asks systemd for a service's description once, when it first sees the service. Version 1.5, with every part switched on and Rewind writing a moment a minute, measured 21 MB and 0.56 % of one CPU thread over one minute on the same machine. The found services and the links are looked at every 5 minutes. The server card is checked inside the existing 30 second loop. The containers helper is a separate root service, capped at 64 MB.
 
 [API.md](API.md) is the contract between the backend and the page: every endpoint, every field, what a machine without a battery or a fan looks like, and the thresholds behind the verdict.
 
@@ -377,7 +485,8 @@ To change what the backend sends, change [API.md](API.md) first, then the code.
 - **Drive temperature** is read for the first NVMe drive only.
 - **A share is not opened to test it.** Nadi sees that something listens on Samba's port and that the drive is mounted. It does not sign in, so a wrong share name or login shows up only when you open the folder.
 - **Doors do not know about the firewall.** Reading firewall rules needs root, and Nadi does not run as root.
-- **Containers are not listed**, for the same reason. A service with an http health address can be watched through that instead.
+- **Containers need the root helper.** Nadi does not run as root and cannot ask Docker. Without `./deploy.sh root-setup` the containers part stays empty.
+- **Rewind shows what Nadi kept.** It keeps one moment a minute, so a spike shorter than a minute shows only in that minute's averages. The vitals of the past come from the one-a-minute history. Nothing from before `[rewind]` was switched on can be shown.
 - **No https of its own.** The https address comes from Tailscale Serve, which needs one sudo command on the server. Without it Nadi speaks plain http and is meant to sit inside a private network that already encrypts.
 - **Browsers.** The screenshot tool checks the page in WebKit and Chromium at three screen sizes. That is not the same as testing on many real phones.
 

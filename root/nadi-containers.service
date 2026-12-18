@@ -1,0 +1,58 @@
+# Nadi's root helper for Docker: asks Docker's socket every 30 seconds (and at once on SIGUSR1)
+# and writes /run/nadi/containers.json, which Nadi reads. See API.md "The root helper's files".
+#
+# Installed by `./deploy.sh root-setup` to /etc/systemd/system/nadi-containers.service, with
+# @NADI_GROUP@ replaced by the primary group of the account Nadi runs as (`id -gn <account>` on
+# the server): only root and that group can read the file. root-setup refuses to install this
+# unit while the placeholder is still in it.
+
+[Unit]
+Description=Nadi: write Docker's container list for Nadi
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/local/lib/nadi/nadi-containers.py watch
+Restart=on-failure
+RestartSec=10
+
+# The file: /run/nadi is root:@NADI_GROUP@ 0750, the file 0640.
+Group=@NADI_GROUP@
+RuntimeDirectory=nadi
+RuntimeDirectoryMode=0750
+UMask=0027
+
+# It needs nothing but Docker's socket and its own folder.
+ProtectSystem=strict
+ReadWritePaths=/run/nadi
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+MemoryMax=64M
+TasksMax=8
+
+[Install]
+WantedBy=multi-user.target

@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -341,25 +342,25 @@ class WatchTests(FileCase):
 
     def test_the_actions_table(self):
         _settings, watch = self.load("")
-        self.assertEqual(watch["actions"], {"allow": [], "serve": False, "agent": None, "demos": None})         # no table: nothing can be pressed
-        self.assertEqual(config.load({})[1]["actions"], {"allow": [], "serve": False, "agent": None, "demos": None})
+        self.assertEqual(watch["actions"], {"allow": [], "serve": False, "agent": None, "demos": None, "logs": None, "machine": None})         # no table: nothing can be pressed
+        self.assertEqual(config.load({})[1]["actions"], {"allow": [], "serve": False, "agent": None, "demos": None, "logs": None, "machine": None})
         _settings, watch = self.load("[actions]\n")
-        self.assertEqual(watch["actions"], {"allow": [], "serve": False, "agent": None, "demos": None})
+        self.assertEqual(watch["actions"], {"allow": [], "serve": False, "agent": None, "demos": None, "logs": None, "machine": None})
         _settings, watch = self.load('[actions]\nallow = ["You@Example.com", "asha@github", "you@example.com"]\n')
-        self.assertEqual(watch["actions"], {"allow": ["you@example.com", "asha@github"], "serve": False, "agent": None, "demos": None})
+        self.assertEqual(watch["actions"], {"allow": ["you@example.com", "asha@github"], "serve": False, "agent": None, "demos": None, "logs": None, "machine": None})
         _settings, watch = self.load(
             '[actions]\nallow = ["you@example.com"]\n'
             '[actions.agent]\ncommand = "/home/you/.local/bin/t3"\nproject = "/home/you/projects/server-care"\n')
         self.assertEqual(watch["actions"], {"allow": ["you@example.com"], "serve": False, "agent": {
             "command": "/home/you/.local/bin/t3", "project": "/home/you/projects/server-care",
-            "per_hour": 6, "launcher": "auto"}, "demos": None})
+            "per_hour": 6, "launcher": "auto"}, "demos": None, "logs": None, "machine": None})
         for launcher in ("auto", "systemd-run", "direct"):
             _settings, watch = self.load(
                 '[actions.agent]\ncommand = "/usr/bin/t3"\nproject = "/srv/care"\nper_hour = 60\n'
                 'launcher = "%s"\n' % launcher)
             self.assertEqual(watch["actions"], {"allow": [], "serve": False, "agent": {
                 "command": "/usr/bin/t3", "project": "/srv/care", "per_hour": 60, "launcher": launcher},
-                "demos": None})
+                "demos": None, "logs": None, "machine": None})
         # Tailscale Serve in front: said in so many words, or its login header is not believed.
         for text, expected in (("serve = true", True), ("serve = false", False)):
             _settings, watch = self.load('[actions]\nallow = ["you@example.com"]\n%s\n' % text)
@@ -427,6 +428,180 @@ class WatchTests(FileCase):
         self.assertEqual(watch["services"], WATCH["services"])
         self.assertEqual([j["key"] for j in watch["jobs"] if j.get("max_age_h")], ["backup"])
         self.assertEqual(watch["ping"], {"internet": "1.1.1.1"})
+
+
+class FifteenTests(FileCase):
+    """The tables and keys of 1.5: each feature is off without its table, and a wrong key stops Nadi."""
+
+    SERVICE = '[[services]]\nkey = "x"\nlabel = "X"\nscope = "user"\nunit = "x.service"\n'
+    DOOR = '[[doors]]\nkey = "x"\nlabel = "X"\ncheck = "port"\nport = 9090\n'
+    JOB = '[[jobs]]\nkey = "x"\nlabel = "X"\nunit = "x"\nscope = "user"\n'
+
+    def test_every_feature_is_off_without_its_table(self):
+        for watch in (config.load({})[1], config.default_watch(), self.load("")[1], self.load(FULL)[1]):
+            for name in ("discover", "open", "containers", "rewind"):
+                self.assertIsNone(watch[name], name)
+            self.assertIsNone(watch["actions"]["logs"])
+            self.assertIsNone(watch["actions"]["machine"])
+        _settings, watch = self.load(FULL)
+        self.assertNotIn("open", watch["services"][0])           # keys that are not given stay out, as before
+        self.assertNotIn("run", watch["jobs"][0])
+        self.assertNotIn("open", watch["doors"][0])
+
+    def test_open_on_a_service_and_a_door(self):
+        _settings, watch = self.load(
+            self.SERVICE + 'open = "https://homelab.example.ts.net:8443/"\n'
+            + self.DOOR + 'open = "https://homelab.example.ts.net:9090"\n'
+            '[[services]]\nkey = "y"\nlabel = "Y"\nscope = "probe"\nurl = "http://127.0.0.1:8123/health"\n'
+            'open = "http://100.64.0.10:8123/lights?room=all#top"\n')
+        self.assertEqual([s["open"] for s in watch["services"]],
+                         ["https://homelab.example.ts.net:8443/", "http://100.64.0.10:8123/lights?room=all#top"])
+        self.assertEqual(watch["doors"][0]["open"], "https://homelab.example.ts.net:9090")
+        for good in ("http://homelab", "https://[fd7a:115c:a1e0::1]:8443/", "http://100.64.0.10:8420/",
+                     "https://homelab.example.ts.net/photos/review?x=1&y=2"):
+            self.assertEqual(self.load(self.SERVICE + 'open = "%s"\n' % good)[1]["services"][0]["open"], good)
+
+    def test_a_wrong_open_stops_nadi_without_repeating_it(self):
+        for bad in ('"homelab.example.ts.net"', '"ftp://homelab/"', '"javascript:alert(1)"', '"https://"',
+                    '"https://asha:secret@homelab.example.ts.net/"', '"https://homelab/a b"',
+                    '"https://homelab/\\"x"', '"https://homelab/<script>"', '"https://homelab:70000/"',
+                    '"https://homelab:0/"', '"https://-homelab/"', "true", '["https://homelab/"]',
+                    '"https://homelab/%s"' % ("x" * 600), '"https://homelab/\\nnext"'):
+            for entry in (self.SERVICE, self.DOOR):
+                message = self.refused(entry + "open = %s\n" % bad)
+                self.assertIn("open must be the address of its page", message, bad)
+                self.assertNotIn("secret", message)
+
+    def test_a_settings_key_never_looks_like_a_found_one(self):
+        for key in ("auto.photo-library", "Auto.x", "AUTO.x"):
+            message = self.refused('[[services]]\nkey = "%s"\nlabel = "X"\nscope = "user"\nunit = "x.service"\n'
+                                   % key)
+            self.assertIn('a key may not start with "auto."', message)
+        # other lists, and a key that only has the word in it, are fine
+        _settings, watch = self.load('[[services]]\nkey = "autofs"\nlabel = "X"\nscope = "system"\n'
+                                     'unit = "autofs.service"\n[[jobs]]\nkey = "auto.backup"\nlabel = "B"\n'
+                                     'unit = "backup"\nscope = "user"\n')
+        self.assertEqual(watch["services"][0]["key"], "autofs")
+        self.assertEqual(config.FOUND_PREFIX, "auto.")
+
+    def test_a_unit_may_have_systemds_escapes_but_never_be_an_option_or_a_pattern(self):
+        # systemd writes "-" in a name as \x2d; in TOML that backslash is written twice
+        for unit, written in (("my\\x2dapp.service", "my\\\\x2dapp.service"),
+                              ("worker@blue.service", "worker@blue.service"),
+                              ("dev-disk-by\\x2dlabel-data.mount", "dev-disk-by\\\\x2dlabel-data.mount")):
+            _settings, watch = self.load('[[services]]\nkey = "x"\nlabel = "X"\nscope = "user"\nunit = "%s"\n'
+                                         % written)
+            self.assertEqual(watch["services"][0]["unit"], unit)
+        # an option, a pattern, a line end or a null (TOML's own escapes), a path, a shell's signs
+        for bad in ("-x.service", "--now", "-", "*.service", "x?.service", "x[ab].service", "a b.service",
+                    "x.service\\nnext", "x\\u0000y", "x/y.service", "$(x).service", "x;y", ""):
+            self.assertIn("needs unit = a systemd unit name",
+                          self.refused('[[services]]\nkey = "x"\nlabel = "X"\nscope = "user"\nunit = "%s"\n' % bad),
+                          bad)
+
+    def test_run_on_a_job(self):
+        _settings, watch = self.load(self.JOB + "run = true\n")
+        self.assertIs(watch["jobs"][0]["run"], True)
+        _settings, watch = self.load(self.JOB + "run = false\n")
+        self.assertIs(watch["jobs"][0]["run"], False)
+        for bad in ('"yes"', "1", "[true]"):
+            self.assertIn("run must be true or false", self.refused(self.JOB + "run = %s\n" % bad))
+        self.assertIn("unknown key 'run'", self.refused(self.SERVICE + "run = true\n"))     # only jobs run
+
+    def test_discover(self):
+        self.assertEqual(self.load("[discover]\n")[1]["discover"], {"never": []})
+        _settings, watch = self.load('[discover]\nnever = ["xdg-user-dirs.service", "a@b.service", '
+                                     '"xdg-user-dirs.service"]\n')
+        self.assertEqual(watch["discover"], {"never": ["xdg-user-dirs.service", "a@b.service"]})
+        cases = [
+            ('discover = true\n', "[discover] must be a table"),
+            ('[discover]\nnevr = []\n', "[discover] has an unknown key 'nevr'"),
+            ('[discover]\nnever = "x.service"\n', "never must be a list of at most 64 unit names"),
+            ('[discover]\nnever = [%s]\n' % ", ".join('"u%d.service"' % n for n in range(65)), "at most 64"),
+            ('[discover]\nnever = ["x.service; reboot"]\n', "not a unit name Nadi can use"),
+            ('[discover]\nnever = [7]\n', "not a unit name Nadi can use"),
+        ]
+        for text, expected in cases:
+            self.assertIn(expected, self.refused(text), text)
+
+    def test_the_open_table(self):
+        self.assertEqual(self.load("[open]\n")[1]["open"], {"serve": True})       # the table on its own: on
+        self.assertEqual(self.load("[open]\nserve = false\n")[1]["open"], {"serve": False})
+        self.assertIn("[open] serve must be true or false", self.refused('[open]\nserve = "yes"\n'))
+        self.assertIn("[open] has an unknown key 'funnel'", self.refused("[open]\nfunnel = true\n"))
+        self.assertIn("[open] must be a table", self.refused('open = "serve"\n'))
+
+    def test_containers(self):
+        self.assertEqual(self.load("[containers]\n")[1]["containers"], {"restart": False, "what": {}})
+        _settings, watch = self.load('[containers]\nrestart = true\n'
+                                     'what = { photo-db = "The photo library\'s  database", "web_1.x" = "Web" }\n')
+        self.assertEqual(watch["containers"], {"restart": True, "what": {"photo-db": "The photo library's database",
+                                                                          "web_1.x": "Web"}})
+        cases = [
+            ('containers = []\n', "[containers] must be a table"),
+            ('[containers]\nrestart = "yes"\n', "[containers] restart must be true or false"),
+            ('[containers]\nrestrat = true\n', "[containers] has an unknown key 'restrat'"),
+            ('[containers]\nfile = "/tmp/x.json"\n', "unknown key 'file'"),
+            ('[containers]\nwhat = "x"\n', "what must be a table"),
+            ('[containers]\nwhat = { "-db" = "x" }\n', "not a container's name"),
+            ('[containers]\nwhat = { "a b" = "x" }\n', "not a container's name"),
+            ('[containers]\nwhat = { db = 5 }\n', "the line for db must be text"),
+            ('[containers]\nwhat = { db = "" }\n', "the line for db must be text"),
+            ('[containers]\nwhat = { db = "%s" }\n' % ("x" * 201), "at most 200"),
+        ]
+        for text, expected in cases:
+            self.assertIn(expected, self.refused(text), text)
+
+    def test_rewind(self):
+        self.assertEqual(self.load("[rewind]\n")[1]["rewind"], {"keep_days": 7})
+        self.assertEqual(self.load("[rewind]\nkeep_days = 1\n")[1]["rewind"], {"keep_days": 1})
+        self.assertEqual(self.load("[rewind]\nkeep_days = 30\n")[1]["rewind"], {"keep_days": 30})
+        for bad in ("0", "31", "7.5", '"7"', "true"):
+            self.assertIn("[rewind] keep_days must be a whole number of days between 1 and 30",
+                          self.refused("[rewind]\nkeep_days = %s\n" % bad), bad)
+        self.assertIn("[rewind] has an unknown key 'days'", self.refused("[rewind]\ndays = 7\n"))
+        self.assertIn("[rewind] must be a table", self.refused("rewind = 7\n"))
+
+    def test_logs_and_the_machine_buttons(self):
+        _settings, watch = self.load('[actions]\nallow = ["asha@example.com"]\n[actions.logs]\n[actions.machine]\n')
+        self.assertEqual(watch["actions"]["logs"], {"lines": 80})
+        self.assertEqual(watch["actions"]["machine"], {"upgrade": False, "restart": False})
+        _settings, watch = self.load('[actions.logs]\nlines = 200\n[actions.machine]\nupgrade = true\nrestart = true\n')
+        self.assertEqual(watch["actions"]["logs"], {"lines": 200})
+        self.assertEqual(watch["actions"]["machine"], {"upgrade": True, "restart": True})
+        self.assertEqual(watch["actions"]["allow"], [])          # still nobody may press or read
+        cases = [
+            ('[actions]\nlogs = true\n', "[actions.logs] must be a table"),
+            ('[actions.logs]\nlines = 9\n', "[actions.logs] lines must be a number between 10 and 200"),
+            ('[actions.logs]\nlines = 201\n', "lines must be a number between 10 and 200"),
+            ('[actions.logs]\nlines = "80"\n', "lines must be a number"),
+            ('[actions.logs]\nlines = true\n', "lines must be a number"),
+            ('[actions.logs]\nfollow = true\n', "[actions.logs] has an unknown key 'follow'"),
+            ('[actions]\nmachine = "all"\n', "[actions.machine] must be a table"),
+            ('[actions.machine]\nupgrade = "yes"\n', "[actions.machine] upgrade must be true or false"),
+            ('[actions.machine]\nrestart = 1\n', "[actions.machine] restart must be true or false"),
+            ('[actions.machine]\nreboot = true\n', "[actions.machine] has an unknown key 'reboot'"),
+            ('[actions.machine]\ndist_upgrade = true\n', "unknown key 'dist_upgrade'"),
+        ]
+        for text, expected in cases:
+            self.assertIn(expected, self.refused(text), text)
+
+    def test_the_example_files_blocks_pass_once_uncommented(self):
+        if not os.path.isfile(EXAMPLE_TOML):
+            self.skipTest("nadi.example.toml is not beside the backend here")
+        with open(EXAMPLE_TOML, encoding="utf-8") as fh:
+            text = fh.read()
+        block = text.split("# ---------------------------------------------------------------- new in 1.5")[1]
+        block = block.split("\n# ---")[0]
+        lines = [line[2:] for line in block.split("\n") if line.startswith("# ")]
+        toml = "\n".join(line for line in lines if re.fullmatch(r"\[[a-z.]+\]|[a-z_]+ += .*", line))
+        watch = self.load(toml + "\n")[1]
+        self.assertEqual(watch["discover"], {"never": ["xdg-user-dirs.service"]})
+        self.assertEqual(watch["open"], {"serve": True})
+        self.assertEqual(watch["containers"]["restart"], True)
+        self.assertEqual(watch["rewind"], {"keep_days": 7})
+        self.assertEqual(watch["actions"]["logs"], {"lines": 80})
+        self.assertEqual(watch["actions"]["machine"], {"upgrade": True, "restart": True})
 
 
 class ThresholdsTests(FileCase):

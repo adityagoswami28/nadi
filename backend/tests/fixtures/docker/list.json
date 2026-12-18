@@ -1,0 +1,127 @@
+[
+ {
+  "Id": "4f2a000000000000000000000000000000000000000000000000000000000001",
+  "Names": [
+   "/photo-db"
+  ],
+  "Image": "postgres:16",
+  "ImageID": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "Command": "docker-entrypoint.sh postgres",
+  "Created": 1796000000,
+  "Ports": [
+   {
+    "PrivatePort": 5432,
+    "Type": "tcp"
+   }
+  ],
+  "Labels": {
+   "com.docker.compose.project": "photos"
+  },
+  "State": "running",
+  "Status": "Up 3 days (healthy)",
+  "HostConfig": {
+   "NetworkMode": "photos_default"
+  },
+  "NetworkSettings": {
+   "Networks": {}
+  },
+  "Mounts": []
+ },
+ {
+  "Id": "9c1e000000000000000000000000000000000000000000000000000000000002",
+  "Names": [
+   "/notes-search"
+  ],
+  "Image": "getmeili/meilisearch:v1.11",
+  "ImageID": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+  "Command": "/bin/meilisearch",
+  "Created": 1796100000,
+  "Ports": [
+   {
+    "IP": "0.0.0.0",
+    "PrivatePort": 7700,
+    "PublicPort": 7700,
+    "Type": "tcp"
+   },
+   {
+    "IP": "::",
+    "PrivatePort": 7700,
+    "PublicPort": 7700,
+    "Type": "tcp"
+   },
+   {
+    "IP": "0.0.0.0",
+    "PrivatePort": 7701,
+    "PublicPort": 7701,
+    "Type": "udp"
+   }
+  ],
+  "Labels": {},
+  "State": "restarting",
+  "Status": "Restarting (1) 5 seconds ago",
+  "HostConfig": {
+   "NetworkMode": "default"
+  },
+  "NetworkSettings": {
+   "Networks": {}
+  },
+  "Mounts": []
+ },
+ {
+  "Id": "b7d3000000000000000000000000000000000000000000000000000000000003",
+  "Names": [
+   "/home-automation",
+   "/notes-search/ha"
+  ],
+  "Image": "ghcr.io/example/home-automation:stable",
+  "ImageID": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+  "Command": "/init",
+  "Created": 1796200000,
+  "Ports": [
+   {
+    "IP": "0.0.0.0",
+    "PrivatePort": 8123,
+    "PublicPort": 8123,
+    "Type": "tcp"
+   },
+   {
+    "IP": "0.0.0.0",
+    "PrivatePort": 1883,
+    "PublicPort": 1883,
+    "Type": "tcp"
+   }
+  ],
+  "Labels": {},
+  "State": "exited",
+  "Status": "Exited (0) 2 hours ago",
+  "HostConfig": {
+   "NetworkMode": "host"
+  },
+  "NetworkSettings": {
+   "Networks": {}
+  },
+  "Mounts": []
+ },
+ {
+  "Id": "e05f000000000000000000000000000000000000000000000000000000000004",
+  "Names": [
+   "/bad name; rm -rf"
+  ],
+  "Image": "evil",
+  "Created": 1796200000,
+  "Ports": [],
+  "State": "running",
+  "Status": "Up"
+ },
+ {
+  "Id": "not-an-id",
+  "Names": [
+   "/odd"
+  ],
+  "Image": "x",
+  "Created": 1796200000,
+  "Ports": [],
+  "State": "running",
+  "Status": "Up"
+ }
+]

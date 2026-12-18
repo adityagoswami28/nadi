@@ -46,6 +46,8 @@ const ICONS = {
   chevron: `<g ${A}><path d="M9.4 5.8l6 6.2-6 6.2"/></g>`,
   calendar: `<g ${A}><path d="M6.4 5.6h11.2c1.200 0 2 .8 2 2v10.200c0 1.200-.8 2-2 2H6.4c-1.200 0-2-.8-2-2V7.600c0-1.200.8-2 2-2z"/><path d="M4.4 10c5-.3 10.200-.3 15.200 0"/><path d="M8.600 3.600v3.400M15.400 3.600v3.400"/><path d="M8.300 13.600h.01M12 13.600h.01M15.700 13.600h.01M8.300 16.800h.01M12 16.800h.01"/></g>`,
   clock: `<g ${A}><circle cx="12" cy="12" r="8.4"/><path d="M12 7.4v5l3.2 2"/></g>`,
+  // Rewind: a clock whose hand of time turns back (the arrow runs the other way round)
+  rewind: `<g ${A}><path d="M4.900 9.400A7.600 7.600 0 1 1 4.500 13.300"/><path d="M2.700 7.300l2.300 2.300 2.600-1.900"/><path d="M12 7.800v4.500l-2.700 1.800"/></g>`,
   keyboard: `<g ${A}><rect x="2.8" y="6.6" width="18.4" height="10.8" rx="2.4"/><path d="M6.6 10.4h.1M10.2 10.4h.1M13.8 10.4h.1M17.4 10.4h.1M8.2 14h7.6"/></g>`,
   fan: `<g ${A}><circle cx="12" cy="12" r="1.5"/><path d="M12 10.5c-.8-3 .2-6 2.6-6.6 1.6 2-.2 4.8-2.6 6.6z"/><path d="M13.5 12c3-.8 6 .2 6.6 2.6-2 1.6-4.8-.2-6.6-2.6z"/><path d="M12 13.5c.8 3-.2 6-2.6 6.6-1.6-2 .2-4.8 2.6-6.6z"/><path d="M10.5 12c-3 .8-6-.2-6.6-2.6 2-1.6 4.8.2 6.6 2.6z"/></g>`,
   table: `<g ${A}><rect x="3.6" y="5" width="16.8" height="14" rx="2.2"/><path d="M3.6 9.8h16.8M3.6 14.4h16.8M9.6 5v14"/></g>`,
@@ -75,6 +77,11 @@ const ICONS = {
   stop: `<g ${A}><rect x="6.2" y="6.2" width="11.6" height="11.6" rx="2.8"/></g>`,
   restart: `<g ${A}><path d="M18.900 13.400a7 7 0 1 1-1.700-6.100l1.900 1.900"/><path d="M19.300 4.900v4.400h-4.400"/></g>`,
   start: `<g ${A}><path d="M8.400 5.600c3.400 1.900 6.600 4 9.600 6.400-3 2.400-6.200 4.500-9.600 6.400z"/></g>`,
+
+  // --- containers and Open (1.5): a box on its way, a container held, and the whole wide world
+  container: `<g ${A}><path d="M4.200 8.400l7.800-3.800 7.800 3.800v7.400L12 19.600l-7.800-3.800z"/><path d="M4.400 8.600L12 12.300l7.600-3.700M12 12.300v7.100"/><path d="M8.200 6.500l7.700 3.800"/></g>`,
+  pause: `<g ${A}><path d="M9 6.400v11.200M15 6.400v11.200"/></g>`,
+  globe: `<g ${A}><circle cx="12" cy="12" r="8.500"/><path d="M3.700 10.200c5.500 1.300 11.100 1.300 16.600 0M4 15.200c5.300 1.100 10.700 1.100 16 0"/><path d="M12 3.500c-2.600 2.600-3.800 5.400-3.800 8.500s1.200 5.900 3.800 8.500c2.600-2.600 3.800-5.400 3.800-8.500S14.600 6.100 12 3.500z"/></g>`,
 };
 
 const ART_A = 'fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"';
@@ -102,6 +109,14 @@ const ART = {
   folder: `<path class="art-dab" d="M11.6 22.4h29.8l-4.6 16.2H7.8z"/>
     <g ${ART_A}><path d="M7.6 38.2V12.8c0-1.4 1-2.4 2.4-2.4h7.4l3.6 4h2.4"/><path d="M7.8 38.6l4.4-14.8c.3-.9 1-1.4 1.9-1.4h26c1.2 0 1.9 1 1.6 2.1l-3.9 12.8c-.3.9-1 1.4-1.9 1.4H8.4"/>
     <path d="M22.4 22.2V9.8c0-1 .7-1.7 1.7-1.7h11.2c1 0 1.7.7 1.7 1.7v12.4"/><path d="M25.2 18.6l3-3.8 2.2 2.4 1.5-1.5 2.3 2.9"/></g><circle cx="32.4" cy="12" r="1" fill="currentColor"/>`,
+  // containers: two boxes stacked, the way a ship carries them
+  crate: `<path class="art-dab" d="M9.4 26h29.2v12.800H9.400z"/>
+    <g ${ART_A}><rect x="8.400" y="24.200" width="31.200" height="15.800" rx="2"/><path d="M14.600 24.200V40M20.800 24.200V40M27.200 24.200V40M33.400 24.200V40"/>
+    <rect x="14.800" y="9.400" width="18.400" height="14.800" rx="2"/><path d="M20.800 9.400v14.800M27.200 9.400v14.800"/></g>`,
+  // the server card: the machine as a cabinet of three drawers, a light on each
+  rack: `<path class="art-dab" d="M13.200 29.400h21.600v9.200H13.200z"/>
+    <g ${ART_A}><rect x="11.400" y="8.400" width="25.200" height="31.200" rx="2.600"/><path d="M11.400 18.800h25.200M11.400 29.200h25.200"/>
+    <path d="M16.200 13.600h.1M16.200 24h.1M16.200 34.400h.1"/><path d="M25.600 13.600h6.200M25.600 24h6.200M25.600 34.400h6.200"/></g>`,
   // demos: a paper boat, folded for the occasion and left afloat
   boat: `<path class="art-dab" d="M16.400 25.800L24 11.800l7.600 14z"/>
     <g ${ART_A}><path d="M5.600 25.800c12.200.5 24.600.5 36.800 0l-7.400 9.800H13z"/><path d="M15.400 26L24 10.400 32.600 26"/><path d="M24 10.400V26"/>

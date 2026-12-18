@@ -472,6 +472,18 @@ function buildMini(days) {
 export function renderOutlook(st) {
   if (!tile || !card) return;
   const up = st?.uptime;
+  if (st?.rewound === true && !up) {
+    // a moment of the past keeps no record: the tile says so where it stands; the record behind it stays as it was
+    // in words, never "··", which reads as a reading still on its way
+    tile.hidden = false;
+    tile.classList.add("is-unkept");
+    setText(tileNum, "Not kept");
+    setText(tileUnit, "");
+    setText(tileSay, "Rewind does not keep it.");
+    tile.setAttribute("aria-label", "Uptime: not kept for a past minute. Open the record.");
+    return;
+  }
+  tile.classList.remove("is-unkept");
   const now = isNum(st?.ts) ? st.ts : Date.now() / 1000;
   const days = readDays(up, now);
   tile.hidden = !days.length;                // no record yet: the tile is not there at all

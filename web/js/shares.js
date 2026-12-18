@@ -9,7 +9,7 @@
 //     the note of its issue, like every failed row.
 //   - While the page shows an old reading, a row says "Last heard: ready", as the verdict does.
 
-import { $, $$, h, changed, setText } from "./dom.js";
+import { $, $$, h, changed, setText, copyText } from "./dom.js";
 import { icon, levelIcon } from "./icons.js";
 import { conn, state } from "./store.js";
 import { rowId } from "./note.js";
@@ -77,31 +77,6 @@ function helpFor(share, key) {
 
 // ---------------------------------------------------------------- copying
 
-/** Copy a text. True only when it truly reached the clipboard. */
-async function copyText(words) {
-  // navigator.clipboard is only there on https; Nadi is often read over plain http
-  if (navigator.clipboard?.writeText) {
-    try { await navigator.clipboard.writeText(words); return true; } catch { /* not allowed: try the old way */ }
-  }
-  const held = document.activeElement;
-  const box = h("textarea", { class: "sr-only", readonly: true, "aria-hidden": "true", tabindex: "-1" });
-  box.value = words;
-  document.body.append(box);
-  let wrote = false;
-  const onCopy = (e) => { e.clipboardData?.setData("text/plain", words); wrote = !!e.clipboardData; e.preventDefault(); };
-  document.addEventListener("copy", onCopy);
-  try {
-    box.focus({ preventScroll: true });
-    box.select();
-    return document.execCommand("copy") && wrote;
-  } catch { return false; }
-  finally {
-    document.removeEventListener("copy", onCopy);
-    box.remove();
-    held?.focus?.({ preventScroll: true });
-  }
-}
-
 /** For a screen reader. Emptied first, so the same words are spoken again after a second press. */
 function speak(words) {
   sayEl.textContent = "";
@@ -111,7 +86,7 @@ function speak(words) {
 function copyButton(address, name, key) {
   // its faces lie on top of each other, so the button keeps one width whatever it says
   const face = (k, mark, words) => h("span", { class: "share-face", "aria-hidden": "true", dataset: { for: k } }, icon(mark), h("span", { text: words }));
-  const btn = h("button", { type: "button", class: "share-open", "aria-label": `Copy address of ${name}`, dataset: { face: "copy", hold: "open:" + key } },
+  const btn = h("button", { type: "button", class: "share-open", "aria-label": `Copy address of ${name}`, dataset: { face: "copy", hold: "open:" + key, act: "copy" } },
     face("copy", "copy", "Copy address"), face("copied", "good", "Copied"));
   const shown = h("p", { class: "share-address", text: address });
   const fail = h("p", { class: "share-fail", hidden: true }, icon("warn"),
@@ -162,7 +137,7 @@ function row(share) {
   if (offer) {
     parts[1].append(h("div", { class: "share-do" },
       offer.open
-        ? h("a", { class: "share-open", href: offer.open, dataset: { hold: "open:" + key } }, icon("out"),
+        ? h("a", { class: "share-open", href: offer.open, dataset: { hold: "open:" + key, act: "open" } }, icon("out"),
           h("span", null, `Open in ${offer.app}`, h("span", { class: "sr-only", text: ": " + name })))
         : copyButton(offer.copy, name, key),
       helpFor(share, key)));

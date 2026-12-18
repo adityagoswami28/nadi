@@ -7,7 +7,7 @@ import { icon, levelIcon } from "./icons.js";
 import { createMeter, createSparkline } from "./charts.js";
 import { readVitals, VITAL_NAME } from "./vitals.js";
 import { diskOutlook } from "./outlook.js";
-import { live } from "./store.js";
+import { live, past } from "./store.js";
 
 const tiles = {};
 const FLAG_WORD = { watch: "Keep an eye", warn: "Needs a look", crit: "Act now" };
@@ -24,7 +24,8 @@ export function tween(el, to, render) {
   if (!tw) { tw = { cur: null, raf: 0 }; tweens.set(el, tw); }
   cancelAnimationFrame(tw.raf);
   if (!isNum(to)) { tw.cur = null; render(null); return; }
-  if (tw.cur === null || !tilesInView || reducedMotion() || document.hidden || Math.abs(to - tw.cur) < 1e-9) { tw.cur = to; render(to); return; }
+  // a moment of the past (Rewind) is shown as it was: its figures change in place, they never count
+  if (tw.cur === null || !tilesInView || reducedMotion() || document.hidden || past.on || past.turning || Math.abs(to - tw.cur) < 1e-9) { tw.cur = to; render(to); return; }
   const from = tw.cur, t0 = performance.now(), dur = 520;
   const step = (now) => {
     const f = Math.min(1, (now - t0) / dur);

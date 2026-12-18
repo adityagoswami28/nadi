@@ -26,6 +26,27 @@ really changes the list here: a stopped service stays and can be started, a stop
 leaves. The service among them is also one of the watched services, so stopping it shows the
 calm row "Stopped by Asha" under "What is running"; trouble starts with one such row.
 
+What 1.5 adds (API.md has each one). sparse and bare have all of it switched off, as a machine without the
+new tables; every other scenario has it on:
+    open        Open links: two from Tailscale Serve, one from the settings, a door's (Cockpit), a
+                container's, and one page that Funnel opens to the whole internet
+    found       two services Nadi found by itself: "Recipe box" (new) and "Music tagger" (seen on the first
+                look, so not new; in trouble it has failed, which is no issue)
+    logs        GET /api/logs works for every unit: made-up lines, one every few seconds, so following with
+                the cursor brings new ones. Firewall has written nothing (state "empty"); in trouble Photo
+                library's log ends in its crash, and Auto updates answers "no-access"
+    containers  four, one of them ended and without a policy; in trouble notes-search keeps restarting
+                (policy always), which is the issue container.notes-search
+    run now     Nightly backup, Off-site copy and Photo index have run = true. A run takes 20 seconds here;
+                in trouble a good run of Off-site copy clears its issue
+    machine     the server card. Install updates takes 30 seconds here. Restart the server takes the
+                made-up server away for 25 seconds: /api/* answers 503 and streams are cut, then a "Woke up"
+                entry. In trouble the restart is not offered (a drive without nofail)
+    rewind      7 days of moments: the journal's own events, a bad night two nights before the mock started
+                (hot CPU, Photo library down, Tailscale closed for 8 minutes), the restart before this boot
+                (a gap), a deploy 7 hours ago (a blind stretch), and in trouble what is wrong now, from when it
+                began. Older than 7 days and within 90: the vitals only
+
 Dev-only endpoints (not part of the API contract):
     GET /dev/scenario?name=hot      switch the scenario while running
     GET /dev/stream?mode=ok         ok   = normal
@@ -43,7 +64,27 @@ Dev-only endpoints (not part of the API contract):
                                     fail = the stop or start fails (502, with a sentence)
                                     off  = this Nadi has no demos (as with no [actions.demos] table)
                                     The buttons of the watched services follow the same mode
-    GET /dev/reset                  forget the made-up threads; bring the demos back as they were, mode ok
+    GET /dev/reset                  forget the made-up threads and every press; every mode back to ok or on
+    GET /dev/logs?mode=ok           ok        = GET /api/logs answers
+                                    slow      = after 2 seconds, with state "slow"
+                                    forbidden = 403, as for a person not in allow
+                                    off       = no [actions.logs]: 503, and every `logs` is false
+    GET /dev/jobs?mode=ok           Run now: ok, slow (4 seconds), fail (502: no-permission for a system job,
+                                    failed for a user job), off (no job has run = true)
+    GET /dev/machine?mode=ok        Install updates and Restart the server: ok, slow, fail (502 no-permission),
+                                    off (no [actions.machine]).
+                                    &why_not=mount|encrypted|cannot-check|upgrading|too-soon|off|none sets
+                                    machine.restart.why_not ("none" = offered); &why_not=as gives it back
+    GET /dev/containers?mode=ok     Restart on a container: ok, slow, fail (502), off (no [containers] at all).
+                                    &file=ok|stale|missing|unreadable|docker-down: what the root helper's file says
+    GET /dev/discover?mode=on       on | off: [discover]
+    GET /dev/open?mode=on           on | off: [open] (the links from the settings stay)
+    GET /dev/rewind?mode=on         on     = 7 days of moments, with 3 hours about 3 days ago when Rewind
+                                             was switched off (only the vitals: kept "vitals", an "unkept" gap)
+                                    young  = Rewind was switched on 50 minutes ago
+                                    fresh  = Rewind was switched on just now: nothing kept yet (since null)
+                                    broken = the history file can't be read: /api/rewind and /api/moment are 503
+                                    off    = no [rewind]: /api/rewind and /api/moment are 404
     GET /dev/forecast?mode=learning as = what the scenario says (default)
                                     learning = the disk and the battery are both still learning
                                                (a young history, in any scenario that has a battery)
@@ -66,6 +107,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import struct
 import threading
 import time
@@ -106,7 +148,7 @@ MIME = {
     ".txt": "text/plain; charset=utf-8",
 }
 
-VERSION = "1.1.0-mock"
+VERSION = "1.5.0-mock"
 STARTED = time.time()
 BOOT_TS = math.floor(STARTED - 329383)          # "awake 3 d 19 h"
 UPTIME_GAP_S = 40 * 60                           # it was off for 40 minutes before that boot
@@ -143,6 +185,27 @@ class Dev:
         self.service_changes = {}       # service key -> {"state": "active" | "inactive", "ts"}: what was pressed
         self.demo_lock = threading.Lock()   # one stop or start at a time, as on the real server
         self.forecast_mode = "as"       # "learning": every forecast is still learning
+        # 1.5
+        self.logs_mode = "ok"           # what GET /api/logs does
+        self.log_asks = {}              # client address -> when it last asked for logs (one a second)
+        self.jobs_mode = "ok"           # what Run now does
+        self.job_runs = {}              # job key -> {"start", "end", "ok", "who"}: runs started here
+        self.machine_mode = "ok"        # what Install updates and Restart the server do
+        self.restart_why = None         # /dev/machine?why_not=: an override of machine.restart.why_not
+        self.upgrade = None             # {"start", "end", "packages"}: "Install updates" pressed here
+        self.restart = None             # {"asked", "back"}: "Restart the server" pressed here
+        self.containers_mode = "ok"     # what a container's Restart does ("off": no [containers] at all)
+        self.containers_file = "ok"     # what the root helper's file says
+        self.container_changes = {}     # container name -> when it was restarted here
+        self.discover_mode = "on"       # [discover]
+        self.open_mode = "on"           # [open] serve
+        self.rewind_mode = "on"         # [rewind]; "young": it was switched on 50 minutes ago
+        self.rewind_young = time.time() - 50 * 60
+
+    def forget_presses(self) -> None:
+        """What was pressed in 1.5's buttons, forgotten (a new scenario, or /dev/reset)."""
+        self.job_runs, self.container_changes = {}, {}
+        self.upgrade = self.restart = None
 
     def set(self, *, scenario: str | None = None, stream_mode: str | None = None) -> None:
         with self.cond:
@@ -152,6 +215,7 @@ class Dev:
                 self.threads, self.agent_events = {}, []
                 self.demo_changes = {}
                 self.service_changes = {}
+                self.forget_presses()
             if stream_mode is not None:
                 self.stream_mode = stream_mode
             self.version += 1
@@ -356,10 +420,15 @@ def _issues(scenario: str, now: float, s: dict, since: float, battery: dict) -> 
             f"The main disk has only {left} left.")
         add("share.photo-drive", "warn", "Photo drive cannot be opened", "The drive is not connected to the server", now - 5400,
             "Photo drive, a network folder, cannot be opened.")
-        add("job.offsite-copy", "watch", "Off-site copy failed", f"Its last run, {_dur(now - failed)} ago, did not finish well",
-            failed, "Off-site copy did not finish well on its last run.")
-        add("update.reboot", "watch", "A restart is needed to finish updates",
-            "Some updates only take effect after a restart", now - 30000, "A restart is needed to finish updates.")
+        if not _job_fixed("offsite-copy", now):                 # a Run now that went well clears it
+            add("job.offsite-copy", "watch", "Off-site copy failed", f"Its last run, {_dur(now - failed)} ago, did not finish well",
+                failed, "Off-site copy did not finish well on its last run.")
+        if not (DEV.restart and now >= DEV.restart["back"]):      # restarted from the server card
+            add("update.reboot", "watch", "A restart is needed to finish updates",
+                "Some updates only take effect after a restart", now - 30000, "A restart is needed to finish updates.")
+        if _containers_on(scenario) and _container_trouble(scenario):     # stays while the helper's file is old
+            add("container.notes-search", "warn", "notes-search keeps restarting",
+                "It restarted 7 times in the last 10 minutes", now - 1800, "notes-search, a container, keeps restarting.")
     ahead = {"left": _dur(battery.get("time_left_s") or 3600), "run": _dur(_next_clock(now, 3, 20) - now)}
     for issue in out:
         then, heals = _NEXT.get(issue["key"], (None, None))
@@ -387,6 +456,8 @@ _NEXT = {
     "job.offsite-copy": ("It runs again in about {run}. If that run goes well, this clears by itself.", True),
     "update.reboot": ("Nothing changes until the server is restarted. "
                       "Until then it runs on as before, without those updates.", False),
+    "container.notes-search": ("Docker starts it again by itself each time, and each time it stops again. "
+                               "It stays this way until someone looks.", False),
 }
 
 THRESHOLDS = {"cpu_temp": [80, 90, 97], "ssd_temp": [70, 78, 83], "mem_available": [15, 8, 4],
@@ -644,7 +715,12 @@ def _last_clock(now: float, hour: int, minute: int = 0) -> float:
     return _next_clock(now, hour, minute) - 86400
 
 
-def _events(scenario: str, now: float, since: float) -> list[dict]:
+def _all_events(now: float) -> list[dict]:
+    """Every journal entry, newest first: the scenario's and what was pressed here."""
+    return sorted(DEV.agent_events + _events(DEV.scenario, now, DEV.since, limit=None), key=lambda e: -e["ts"])
+
+
+def _events(scenario: str, now: float, since: float, limit: int | None = 40) -> list[dict]:
     if scenario == "sparse":
         return []
     ev = []
@@ -668,6 +744,15 @@ def _events(scenario: str, now: float, since: float) -> list[dict]:
         add(now - 3600 * 51.9, "good", "net", "Internet is back", "The server can reach the internet again.")
         add(now - 3600 * 70, "warn", "service", "Notes sync stopped", "It crashed or could not start.")
         add(now - 3600 * 70 + 95, "good", "service", "Notes sync is back", "It is running again.")
+        # the bad night Rewind shows, two nights before the mock started
+        night = _bad_night()
+        add(night - 360, "watch", "temp", "CPU is warm", "82 °C for the last 2 minutes.")
+        add(night, "warn", "temp", "CPU is running hot", "91 °C for the last 2 minutes.")
+        add(night + 15 * 60, "warn", "service", "Photo library stopped", "It crashed or could not start.")
+        add(night + 20 * 60, "crit", "door", "Tailscale is closed", "The server is not connected to the tailnet.")
+        add(night + 28 * 60, "good", "door", "Tailscale is open again", "The server is connected again.")
+        add(night + 39 * 60, "good", "temp", "CPU has cooled down", "The temperature is back to normal.")
+        add(night + 50 * 60, "good", "service", "Photo library is back", "It is running again.")
 
     if scenario == "busy":
         add(since - 140, "watch", "temp", "CPU is warm", "83 °C for the last 2 minutes.")
@@ -685,9 +770,18 @@ def _events(scenario: str, now: float, since: float) -> list[dict]:
         disk = _main_disk(now, scenario)
         add(now - 86400 * 2.2, "warn", "disk", "Main disk is nearly full",
             "%.0f%% used, %s left." % (disk["pct"], _size(disk["free"])))
+        if _containers_on(scenario):
+            add(now - 1800, "warn", "container", "notes-search keeps restarting", "It restarted 3 times in 10 minutes.")
+    up = DEV.upgrade
+    if up and now >= up["end"]:
+        add(up["end"], "info", "update", "Updates were installed",
+            "%d packages were updated." % up["packages"] if up["packages"] else "Everything was up to date already.")
+    if DEV.restart and now >= DEV.restart["back"]:
+        add(DEV.restart["back"], "info", "boot", "Woke up",
+            "The server started again. It was away for %s." % _dur(DEV.restart["back"] - DEV.restart["asked"]))
     ev = [e for e in ev if e["ts"] <= now]
     ev.sort(key=lambda e: -e["ts"])
-    return ev[:40]
+    return ev[:limit] if limit else ev
 
 
 def _demos_on(scenario: str) -> bool:
@@ -747,7 +841,8 @@ def _demos(now: float, scenario: str) -> dict:
 def _services(now: float, trouble: bool) -> list[dict]:
     # auto_restart: does systemd start it again by itself after a crash. restarts: how often it has.
     def svc(key, label, what, scope, since, mem, state="active", ok=True, auto_restart=True, restarts=0):
-        return {"key": key, "label": label, "what": what, "scope": scope, "state": state, "ok": ok,
+        return {"key": key, "label": label, "what": what, "scope": scope,
+                "unit": None if scope == "probe" else key + ".service", "state": state, "ok": ok,
                 "since": round(float(since), 1), "mem": mem, "auto_restart": auto_restart, "restarts": restarts, "stopped_by": None, "can": []}
 
     return [
@@ -792,13 +887,17 @@ def _watched_demos(demos: dict) -> list[dict]:
     """The demos that are services, as watched services too: one that was stopped from the page is no trouble.
     systemd calls it failed when the program ends with an error code on being told to stop."""
     return [{"key": d["project"], "label": d["name"], "what": "Runs from its project folder", "scope": "user",
-             "state": "active" if d["state"] == "running" else "failed", "ok": d["state"] == "running",
+             "unit": d["project"] + ".service", "state": "active" if d["state"] == "running" else "failed", "ok": d["state"] == "running",
              "since": d["since"], "mem": d["mem"], "auto_restart": True, "restarts": 0,
              "stopped_by": None if d["state"] == "running" else "Asha", "can": []}
             for d in demos["items"] if d["kind"] == "unit"]
 
 
-def _doors(trouble: bool) -> list[dict]:
+def _doors(trouble: bool, scenario: str = "calm") -> list[dict]:
+    return [dict(door, open=_open("door." + door["key"], scenario)) for door in _doors_plain(trouble)]
+
+
+def _doors_plain(trouble: bool) -> list[dict]:
     return [
         {"key": "ssh", "label": "SSH", "what": "Terminal login from a laptop or phone", "ok": True,
          "detail": "Listening on port 22"},
@@ -819,6 +918,11 @@ def _shares(scenario: str) -> list[dict]:
     return [{"key": "photo-drive", "label": "Photo drive", "what": "8 TB of photos, read-only", "ok": ok, "detail": detail,
              "user": "sam", "share": "Photos", "host": "homeserver.example.ts.net", "address": "100.101.102.103",
              "links": {"computer": "smb://sam@homeserver.example.ts.net/Photos", "phone": "smb://100.101.102.103"}}]
+
+
+# When each made-up job runs, and how long it takes: (hour, minute, seconds).
+JOB_CLOCK = {"backup": (3, 0, 700), "offsite-copy": (3, 20, 780), "backup-check": (9, 0, 35),
+             "photo-index": (3, 30, 340), "apt-daily-upgrade": (6, 49, 180)}
 
 
 def _jobs(now: float, trouble: bool) -> list[dict]:
@@ -894,13 +998,13 @@ def snapshot(now: float | None = None) -> dict:
             },
         },
         "services": _with_buttons(_services(now, trouble)),
-        "doors": _doors(trouble),
+        "doors": _doors(trouble, scenario),
         "shares": _shares(scenario),
-        "jobs": _jobs(now, trouble),
+        "jobs": [_job_extras(job, now, scenario) for job in _jobs(now, trouble)],
         "updates": {"pending": 14, "security": 3, "reboot_required": True, "last_run_ts": _last_clock(now, 6, 49)}
         if trouble else {"pending": 0, "security": 0, "reboot_required": False, "last_run_ts": _last_clock(now, 6, 49)},
         "procs": _procs(now, scenario),
-        "events": sorted(DEV.agent_events + _events(scenario, now, since), key=lambda e: -e["ts"])[:40],
+        "events": _all_events(now)[:40],
         "forecast": _forecast_dev(_forecast(now, scenario)),
         "uptime": _uptime(now, scenario),
         "thresholds": dict(THRESHOLDS),
@@ -910,6 +1014,27 @@ def snapshot(now: float | None = None) -> dict:
     snap["actions"]["services"] = DEV.agent_mode != "off" and scenario not in ("sparse", "bare")
     snap["demos"] = _demos(now, scenario)
     snap["services"] += _watched_demos(snap["demos"])
+    # 1.5
+    snap["services"] = [_service_extras(svc, scenario) for svc in snap["services"]]
+    found = _found(now, scenario)
+    snap["services"] += [dict(svc, open=_open(svc["key"], scenario), logs=_logs_on(scenario))
+                         for svc in found[:FOUND_MAX]]
+    snap["discover"] = {"on": _discover_on(scenario),
+                        "ts": round(now - (now - STARTED) % 300, 1) if _discover_on(scenario) else None,
+                        "more": max(0, len(found) - FOUND_MAX)}
+    snap["containers"] = _containers(now, scenario)
+    snap["machine"] = _machine(now, scenario)
+    snap["updates"] = _pending_after_upgrade(now, snap["updates"])
+    if DEV.restart and now >= DEV.restart["back"]:
+        snap["updates"] = dict(snap["updates"], reboot_required=False)
+        snap["host"].update({"boot_ts": round(DEV.restart["back"], 1), "uptime_s": int(now - DEV.restart["back"])})
+    snap["rewind"] = _rewind_state(now, scenario)
+    snap["actions"].update({
+        "logs": _logs_on(scenario),
+        "jobs": _jobs_on(scenario),
+        "containers": _container_restart_on(scenario),
+        "machine": _machine_on(scenario),
+    })
 
     if sparse:
         snap["host"].update({"model": None, "kernel": None, "cpu_model": None, "tz": None})
@@ -978,6 +1103,626 @@ def _procs(now: float, scenario: str) -> dict:
 
 def tick(now: float | None = None) -> dict:
     return _tick_parts(now or time.time(), DEV.scenario, DEV.since)
+
+
+# --------------------------------------------------------------------------- 1.5: open, found services, logs,
+# containers, run now, the server card and rewind (API.md has each one)
+
+LOG_MODES = ("ok", "slow", "forbidden", "off")
+JOB_MODES = ("ok", "slow", "fail", "off")
+MACHINE_MODES = ("ok", "slow", "fail", "off")
+CONTAINER_MODES = ("ok", "slow", "fail", "off")
+CONTAINER_FILES = ("ok", "stale", "missing", "unreadable", "docker-down")
+REWIND_MODES = ("on", "off", "young", "fresh", "broken")
+ON_OFF = ("on", "off")
+RESTART_WHY = ("none", "off", "encrypted", "mount", "cannot-check", "upgrading", "too-soon")
+LEVELS = ("ok", "watch", "warn", "crit")
+HEADLINES = {"ok": "At peace", "watch": "A little restless", "warn": "Needs a look", "crit": "In distress"}
+
+LOG_LINES = 80              # [actions.logs] lines
+JOB_RUN_S = 20              # how long a job started here runs
+UPGRADE_S = 30              # how long "Install updates" takes here
+REBOOT_S = 25               # how long the made-up server is away after "Restart the server"
+REWIND_DAYS = 7             # [rewind] keep_days
+FOUND_MAX = 24
+
+
+def _rich(scenario: str) -> bool:
+    """sparse and bare keep every 1.5 feature off, as a machine without the new tables."""
+    return scenario not in ("sparse", "bare")
+
+
+def _discover_on(scenario: str) -> bool:
+    return _rich(scenario) and DEV.discover_mode == "on"
+
+
+def _serve_on(scenario: str) -> bool:
+    return _rich(scenario) and DEV.open_mode == "on"
+
+
+def _logs_on(scenario: str) -> bool:
+    return _rich(scenario) and DEV.agent_mode != "off" and DEV.logs_mode != "off"
+
+
+def _jobs_on(scenario: str) -> bool:
+    return _rich(scenario) and DEV.agent_mode != "off" and DEV.jobs_mode != "off"
+
+
+def _machine_on(scenario: str) -> bool:
+    return _rich(scenario) and DEV.agent_mode != "off" and DEV.machine_mode != "off"
+
+
+def _containers_on(scenario: str) -> bool:
+    return _rich(scenario) and DEV.containers_mode != "off"
+
+
+def _container_restart_on(scenario: str) -> bool:
+    return _containers_on(scenario) and DEV.agent_mode != "off"
+
+
+def _rewind_on(scenario: str) -> bool:
+    return _rich(scenario) and DEV.rewind_mode != "off"
+
+
+def _rebooting(now: float | None = None) -> bool:
+    """Is the made-up server away, after "Restart the server"? /api/* answers 503 and streams are cut."""
+    now = now or time.time()
+    return bool(DEV.restart) and DEV.restart["asked"] + 1.5 <= now < DEV.restart["back"]
+
+
+# Open (API.md "Open"). From the settings these show without [open]; from Serve only with it.
+OPEN_LINKS = {
+    "media-server": {"url": "https://homelab.example.ts.net:8443/", "from": "serve", "public": False},
+    "photo-library": {"url": "http://100.64.0.10:8420/", "from": "settings", "public": None},
+    "home-automation": {"url": "https://homelab.example.ts.net:8123/", "from": "serve", "public": False},
+    # a page Tailscale Funnel opens to the whole internet
+    "auto.recipe-box": {"url": "https://homelab.example.ts.net:10000/", "from": "serve", "public": True},
+    "door.cockpit": {"url": "https://homelab.example.ts.net:9090", "from": "settings", "public": None},
+    "container.notes-search": {"url": "https://homelab.example.ts.net:7700/", "from": "serve", "public": False},
+    "container.home-automation": {"url": "https://homelab.example.ts.net:8123/", "from": "serve", "public": False},
+}
+
+
+def _open(key: str, scenario: str):
+    link = OPEN_LINKS.get(key)
+    if not link or not _rich(scenario):
+        return None
+    if link["from"] == "serve" and not _serve_on(scenario):
+        return None
+    return dict(link)
+
+
+# Services Nadi found by itself (API.md "Services Nadi found by itself"). first_seen is fixed from when the
+# mock started, so "new" does not flicker. music-tagger was there on the first look: never new.
+def _found(now: float, scenario: str) -> list[dict]:
+    if not _discover_on(scenario):
+        return []
+    trouble = scenario == "trouble"
+
+    def found(stem, label, first_seen, since, mem, state="active", restarts=0, first_look=False):
+        runs = state == "active"
+        return {"key": "auto." + stem, "label": label, "what": "", "scope": "user", "unit": stem + ".service",
+                "state": state, "ok": runs, "since": round(since, 1), "mem": mem if runs else None,
+                "auto_restart": True, "restarts": restarts, "stopped_by": None, "can": [],
+                "found": True, "first_seen": round(first_seen, 1),
+                "new": not first_look and now < first_seen + 7 * 86400}
+
+    out = [
+        found("recipe-box", "Recipe box", STARTED - 86400 * 1.6, STARTED - 86400 * 1.6, 88000000),
+        # in "trouble" it crashed three hours ago: its lamp says so, and nothing else does
+        found("music-tagger", "Music tagger: tidies the tags of new albums", STARTED - 86400 * 30,
+              STARTED - 3 * 3600 if trouble else BOOT_TS + 61, 41943040,
+              state="failed" if trouble else "active", restarts=3 if trouble else 0, first_look=True),
+    ]
+    return sorted(out, key=lambda svc: svc["label"].lower())
+
+
+def _service_extras(svc: dict, scenario: str) -> dict:
+    """The 1.5 fields of one service from the settings."""
+    out = dict(svc)
+    out.setdefault("unit", None if svc["scope"] == "probe" else svc["key"] + ".service")
+    out.setdefault("found", False)
+    out.setdefault("first_seen", None)
+    out.setdefault("new", False)
+    out["open"] = _open(svc["key"], scenario)
+    out["logs"] = _logs_on(scenario) and out["scope"] != "probe"
+    return out
+
+
+# Containers (API.md "Containers"). In "trouble" notes-search keeps restarting: its policy says it should run.
+CONTAINER_WHAT = {"photo-db": "The photo library's database. The library cannot save while it restarts.",
+                  "notes-search": "Search for the notes app"}
+
+
+def _container_trouble(scenario: str) -> bool:
+    return scenario == "trouble" and "notes-search" not in DEV.container_changes
+
+
+def _containers(now: float, scenario: str) -> dict:
+    if not _containers_on(scenario):
+        return {"state": "off", "ts": None, "more": 0, "items": []}
+    written = round(now - (now - STARTED) % 30, 1)          # the helper writes every 30 seconds
+    file = DEV.containers_file
+    if file in ("missing", "unreadable"):
+        return {"state": file, "ts": None, "more": 0, "items": []}
+    if file == "docker-down":
+        return {"state": "docker-down", "ts": written, "more": 0, "items": []}
+    stale = file == "stale"
+
+    def item(name, image, state, since, policy, ports, mem, health=None, restarts=0, ok=True):
+        changed = DEV.container_changes.get(name)
+        if changed:
+            state, since, restarts, ok, health = "running", changed, 0, True, health or None
+        runs = state in ("running", "restarting", "paused")
+        can = (["restart"] if _container_restart_on(scenario) and not stale
+               and state in ("running", "restarting", "exited", "created") else [])
+        return {"name": name, "what": CONTAINER_WHAT.get(name, ""), "image": image, "state": state,
+                "health": health, "since": round(float(since), 1) if since else None, "restarts": restarts,
+                "policy": policy, "ports": ports,
+                "mem": int(mem * (0.97 + 0.06 * _smooth(now, 50, name))) if mem and state == "running" else None,
+                "ok": ok, "open": _open("container." + name, scenario), "can": can}
+
+    trouble = _container_trouble(scenario)
+    items = [
+        item("photo-db", "postgres:16", "running", BOOT_TS + 30, "unless-stopped", [], 301989888, health="healthy"),
+        item("notes-search", "getmeili/meilisearch:v1.11", "restarting" if trouble else "running",
+             now - 40 if trouble else BOOT_TS + 31, "always", [7700], 196083712,
+             restarts=7 if trouble else 0, ok=not trouble),
+        item("home-automation", "ghcr.io/home-assistant/home-assistant:stable", "running", BOOT_TS + 33,
+             "unless-stopped", [8123], 412316860),
+        # no restart policy, ended by itself: listed for a day, quietly
+        item("image-resize-test", "alpine:3.20", "exited", STARTED - 3 * 3600, "no", [], None),
+    ]
+    order = {"running": 0, "restarting": 0, "paused": 0}
+    items.sort(key=lambda c: (c["ok"], order.get(c["state"], 1), c["name"]))
+    return {"state": "stale" if stale else "ok", "ts": round(written - 240, 1) if stale else written,
+            "more": 0, "items": items}
+
+
+# Run now (API.md "Run now"). The jobs with run = true in the made-up settings.
+JOB_RUN = ("backup", "offsite-copy", "photo-index")
+
+
+def _job_extras(job: dict, now: float, scenario: str) -> dict:
+    out = dict(job, running_since=None, started_by=None, can_run=False, logs=_logs_on(scenario))
+    run = DEV.job_runs.get(job["key"])
+    if run:
+        out["started_by"] = run["who"]
+        if now < run["end"]:
+            out.update(running=True, running_since=round(run["start"], 1))
+        else:
+            out.update(last_ts=round(run["end"], 1), last_ok=run["ok"])
+    out["can_run"] = _jobs_on(scenario) and job["key"] in JOB_RUN and not out["running"]
+    return out
+
+
+def _job_fixed(key: str, now: float) -> bool:
+    """Did a run started here end well? Then the job's issue is over."""
+    run = DEV.job_runs.get(key)
+    return bool(run) and now >= run["end"] and run["ok"]
+
+
+# The server card (API.md "The server card").
+RESTART_SAY = {
+    "off": None,
+    "encrypted": "The main disk is encrypted and may ask for its passphrase at boot, so the server might not come back by itself.",
+    "mount": "/mnt/photos has no nofail in /etc/fstab. If its drive were missing, the server would not finish starting.",
+    "cannot-check": "Nadi could not read /etc/fstab, so it cannot tell whether the server would come back by itself.",
+    "upgrading": "Updates are being installed. Restart once they are done.",
+    "too-soon": "The server was restarted from here a few minutes ago. Wait 10 minutes between restarts.",
+}
+
+
+def _machine(now: float, scenario: str) -> dict:
+    off = {"upgrade": {"offered": False, "why_not": "off", "say": None, "running": False, "since": None, "last": None},
+           "restart": {"offered": False, "why_not": "off", "say": None, "last_ts": None}}
+    if not _machine_on(scenario):
+        return off
+    trouble = scenario == "trouble"
+    up = DEV.upgrade
+    running = bool(up) and now < up["end"]
+    if up and not running:
+        n = up["packages"]
+        last = {"ts": round(up["end"], 1), "result": "done", "packages": n,
+                "say": "%d packages were updated." % n if n else "Everything was up to date already."}
+    elif trouble:
+        last = {"ts": round(STARTED - 86400 * 9, 1), "result": "busy", "packages": None,
+                "say": "Another program was installing updates, so nothing was installed. Try again later."}
+    else:
+        last = {"ts": round(STARTED - 86400 * 5.2, 1), "result": "done", "packages": 6, "say": "6 packages were updated."}
+    if DEV.restart_why is not None:
+        why = None if DEV.restart_why == "none" else DEV.restart_why
+    elif running:
+        why = "upgrading"
+    elif DEV.restart and now - DEV.restart["asked"] < 600:
+        why = "too-soon"
+    else:
+        why = "mount" if trouble else None
+    return {"upgrade": {"offered": True, "why_not": None, "say": None, "running": running,
+                        "since": round(up["start"], 1) if running else None, "last": last},
+            "restart": {"offered": why is None, "why_not": why, "say": RESTART_SAY.get(why),
+                        "last_ts": round(DEV.restart["asked"], 1) if DEV.restart else None}}
+
+
+def _pending_after_upgrade(now: float, updates: dict) -> dict:
+    """An "Install updates" that ended here leaves nothing pending."""
+    up = DEV.upgrade
+    if up and now >= up["end"] and updates.get("pending") is not None:
+        return dict(updates, pending=0, security=0)
+    return updates
+
+
+# Logs (API.md "Logs"). Lines are made up from a pool per thing, one every few seconds, so following works.
+LOG_ANCHOR = 1_700_000_000
+LOG_SEQNUM = hashlib.sha256(b"seqnum").hexdigest()[:32]
+LOG_BOOT = hashlib.sha256(b"boot").hexdigest()[:32]
+CURSOR_RE = re.compile(r"s=[0-9a-f]{32};i=[0-9a-f]{1,16};b=[0-9a-f]{32};m=[0-9a-f]{1,16};t=[0-9a-f]{1,16};"
+                       r"x=[0-9a-f]{1,16}")
+_LONG = ("Library scan details: " + ", ".join("Films/Season %d/Episode %02d.mkv" % (season, ep)
+                                               for season in range(1, 4) for ep in range(1, 12)))
+LOG_POOL = {
+    "media-server": [(6, "GET /library/sections 200 in 12 ms"), (6, "Scanned the Films folder: 3 new files"),
+                     (6, "Transcoder started for Living room TV (1080p)"), (6, "Transcoder stopped after 42 minutes"),
+                     (4, "Slow disk read: 1.8 s for one thumbnail"), (6, "Session from Asha's phone ended"),
+                     (6, _LONG)],
+    "photo-library": [(6, "Indexed 12 new photos from Asha's phone"), (6, "GET /api/assets?page=3 200 in 41 ms"),
+                      (6, "Thumbnail cache holds 1.2 GB"), (6, "Face groups updated: 2 new"),
+                      (4, "Upload from tablet paused: the device went to sleep")],
+    "notes-sync": [(6, "Synced 4 changes with laptop"), (6, "Synced 1 change with phone"),
+                   (5, "Device tablet has been away for 6 days")],
+    "docker": [(6, "Container notes-search: health check passed"), (6, "Pulled image postgres:16 (up to date)"),
+               (6, "Cleaned up 2 unused networks")],
+    "tailscaled": [(6, "netcheck: UDP is true, nearest relay is fra"), (6, "magicsock: endpoints changed"),
+                   (6, "peer laptop is now direct")],
+    "unattended-upgrades": [(6, "Checking for new security updates"),
+                            (6, "No packages found that can be upgraded unattended")],
+    "nadi": [(6, "history: 1 row written"), (6, "Nadi 1.5.0 is watching 8 services")],
+    "auto.recipe-box": [(6, "GET / 200 in 3 ms"), (6, "Saved recipe 'Lentil soup'"),
+                        (4, "Image too large, resized to 1600 px")],
+    "auto.music-tagger": [(6, "Tagged 14 tracks of a new album"), (6, "Waiting for new albums")],
+    "job.backup": [(6, "Copying ~/photos to the backup disk"), (6, "Copied 1,204 files (2.3 GB) in 11 minutes"),
+                   (6, "Backup finished, 412 GB free on the backup disk")],
+    "job.offsite-copy": [(6, "Uploading the night's changes"), (6, "Sent 380 MB in 9 minutes")],
+    "job.photo-index": [(6, "Sorting 31 new photos by date and place"), (6, "Done: 31 photos sorted")],
+}
+LOG_GENERIC = [(6, "Working"), (6, "Health check passed")]
+LOG_FAILURE = {
+    "photo-library": [(3, "Could not open the photo folder /srv/photos: No such file or directory"),
+                      (4, "photo-library.service: Main process exited, code=exited, status=1/FAILURE"),
+                      (4, "photo-library.service: Failed with result 'exit-code'."),
+                      (6, "photo-library.service: Scheduled restart job, restart counter is at 5."),
+                      (3, "photo-library.service: Start request repeated too quickly."),
+                      (3, "Failed to start photo-library.service - Photo library.")],
+    "auto.music-tagger": [(2, "Out of memory while reading a cover image"),
+                          (4, "music-tagger.service: Main process exited, code=killed, status=9/KILL"),
+                          (3, "Failed to start music-tagger.service - Music tagger.")],
+    "job.offsite-copy": [(3, "Upload failed: the storage service answered 503 three times"),
+                         (4, "offsite-copy.service: Main process exited, code=exited, status=2/INVALIDARGUMENT")],
+}
+UPGRADE_LOG = [(6, "Hit:1 http://archive.ubuntu.com/ubuntu resolute InRelease"), (6, "Reading package lists..."),
+               (6, "Calculating upgrade..."), (6, "The following packages will be upgraded:"),
+               (6, "  curl libcurl4t64 openssl libssl3t64 python3.14 tzdata"),
+               (6, "Unpacking openssl (3.5.1-1ubuntu2) over (3.5.1-1ubuntu1) ..."),
+               (6, "Setting up tzdata (2026b-1) ..."), (6, "Processing triggers for man-db ..."),
+               (6, "6 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.")]
+
+
+def _log_source(kind: str, key, snap: dict):
+    """(unit, scope, pool name) for a request, or None when there is no such log."""
+    if kind == "service":
+        svc = next((x for x in snap["services"] if x["key"] == key), None)
+        if svc is None or svc["scope"] == "probe":
+            return None
+        return svc["unit"], ("user" if svc["scope"] == "user" else "system"), key
+    if kind == "job":
+        job = next((x for x in snap["jobs"] if x["key"] == key), None)
+        return (key + ".service", job["scope"], "job." + key) if job else None
+    if kind == "upgrade":
+        return ("nadi-upgrade.service", "system", "upgrade") if snap["machine"]["upgrade"]["offered"] else None
+    return None
+
+
+def _cursor(n: int, ts: float) -> str:
+    return "s=%s;i=%x;b=%s;m=%x;t=%x;x=%s" % (LOG_SEQNUM, n, LOG_BOOT, max(0, int((ts - BOOT_TS) * 1e6)),
+                                             int(ts * 1e6), hashlib.sha256(b"%d" % n).hexdigest()[:16])
+
+
+def _log_entries(name: str, now: float, scenario: str) -> list[tuple]:
+    """The newest 200 lines of one log, oldest first: (n, ts, priority, text)."""
+    if name == "upgrade":
+        up = DEV.upgrade
+        start = up["start"] if up else STARTED - 86400 * 5.2 - 300
+        out = []
+        for i, (prio, text) in enumerate(UPGRADE_LOG):
+            ts = start + 1 + i * (UPGRADE_S / len(UPGRADE_LOG))
+            if ts <= now:
+                out.append((int(start) * 16 + i, ts, prio, text))
+        return out
+    period = 6 + int(_h("lp", name) * 14)
+    pool = LOG_POOL.get(name, LOG_GENERIC)
+    stop = None
+    if scenario == "trouble":
+        if name == "photo-library" and "photo-library" not in DEV.service_changes:
+            stop = DEV.since - 2520
+        elif name == "auto.music-tagger":
+            stop = STARTED - 3 * 3600
+        elif name == "job.offsite-copy" and not _job_fixed("offsite-copy", now):
+            stop = _last_clock(now, 3, 20) + 780
+    end = min(now, stop) if stop else now
+    last = int((end - LOG_ANCHOR) // period)
+    out = []
+    for n in range(last - 199, last + 1):
+        prio, text = pool[int(_h("ll", name, n) * len(pool))]
+        out.append((n, LOG_ANCHOR + n * period + _h("lt", name, n) * (period - 1), prio, text))
+    failure = LOG_FAILURE.get(name) if stop else None
+    if failure:
+        tail = out[-len(failure):]
+        out[-len(failure):] = [(n, ts, prio, text) for (n, ts, _p, _t), (prio, text) in zip(tail, failure)]
+    return out
+
+
+def logs_answer(kind: str, key, after, until, snap: dict, now: float):
+    """(status, body) of GET /api/logs, past the checks of who is asking."""
+    src = _log_source(kind, key, snap)
+    if src is None:
+        return 404, {"ok": False, "error": "no-such-log", "say": "Nadi has no log for that."}
+    unit, scope, name = src
+    body = {"kind": kind, "key": key, "unit": unit, "scope": scope, "lines": [], "cursor": after,
+            "follow": until is None, "skipped": False, "state": "ok", "say": None}
+    if name == "ufw":
+        return 200, dict(body, state="empty", say="It has written nothing that is still kept.")
+    if scenario_is("trouble") and name == "unattended-upgrades":
+        return 200, dict(body, state="no-access",
+                         say="Nadi's account may not read the system's logs. Add it to the adm group, then restart Nadi.")
+    entries = _log_entries(name, now, DEV.scenario)
+    if after is not None:
+        seen = int(after.split(";")[1][2:], 16)
+        entries = [e for e in entries if e[0] > seen]
+    if until is not None:
+        entries = [e for e in entries if e[1] <= until]
+    if len(entries) > LOG_LINES:
+        body["skipped"] = after is not None
+        entries = entries[-LOG_LINES:]
+    body["lines"] = [{"ts": round(ts, 3), "priority": prio, "text": text[:500]} for _n, ts, prio, text in entries]
+    if entries:
+        body["cursor"] = _cursor(entries[-1][0], entries[-1][1])
+    if not entries and after is None:
+        body.update(state="empty", say="It has written nothing that is still kept.")
+    if DEV.logs_mode == "slow":
+        body.update(state="slow", say="The log took longer than 5 seconds to read. These are the lines that came.")
+    return 200, body
+
+
+def scenario_is(name: str) -> bool:
+    return DEV.scenario == name
+
+
+# Rewind (API.md "Rewind"). The made-up week: what the journal says happened, a bad night two nights
+# before the mock started, the restart before this boot (a gap), a deploy of Nadi (a blind stretch)
+# and, in "trouble", what is wrong now from when it began.
+
+def _bad_night() -> float:
+    return _last_clock(STARTED, 2, 50) - 2 * 86400
+
+
+def _windows(now: float, scenario: str) -> list[tuple]:
+    """Every issue of the past week: (key, level, title, start, end). The present ones end in the future."""
+    if not _rich(scenario):
+        return []
+    night = _bad_night()
+    out = [
+        ("temp.cpu", "watch", "CPU is warm", night - 360, night),
+        ("temp.cpu", "warn", "CPU is running hot", night, night + 39 * 60),
+        ("service.photo-library", "warn", "Photo library is not running", night + 15 * 60, night + 50 * 60),
+        ("door.tailscale", "crit", "Tailscale is closed", night + 20 * 60, night + 28 * 60),
+        ("temp.cpu", "watch", "CPU is warm", now - 3600 * 30.5, now - 3600 * 30.4),
+        ("power.battery", "warn", "Running on battery", now - 3600 * 9.3, now - 3600 * 9.3 + 40),
+        ("net.internet", "warn", "Internet is unreachable", now - 3600 * 52, now - 3600 * 51.9),
+        ("service.notes-sync", "warn", "Notes sync is not running", now - 3600 * 70, now - 3600 * 70 + 95),
+    ]
+    for issue in _tick_parts(now, scenario, DEV.since)["verdict"]["issues"]:
+        out.append((issue["key"], issue["level"], issue["title"], issue["since"], now + 86400))
+    return out
+
+
+def _rewind_gaps(now: float, scenario: str) -> list[tuple]:
+    """Stretches with no moment: (start, end, kind)."""
+    blind = math.floor((now - 7.2 * 3600) / 60) * 60
+    gaps = [(BOOT_TS - UPTIME_GAP_S, BOOT_TS, "off"), (blind, blind + 900, "blind")]
+    if scenario == "trouble":
+        gaps.append((STARTED - 86400 * 2.2, STARTED - 86400 * 2.2 + 26 * 60, "off"))
+    if DEV.restart:
+        gaps.append((DEV.restart["asked"] + 1.5, DEV.restart["back"], "off"))
+    return sorted(gaps)
+
+
+def _rewind_since(now: float):
+    """The oldest moment kept, or None before the first (fresh)."""
+    if DEV.rewind_mode == "fresh":
+        return None
+    if DEV.rewind_mode == "young":
+        return math.ceil(DEV.rewind_young / 60) * 60
+    return math.ceil((now - REWIND_DAYS * 86400) / 60) * 60
+
+
+def _rewind_unkept(now: float) -> list[tuple]:
+    """Stretches after `since` when Rewind was switched off: the history kept the vitals, no moment
+    was kept. (start, end), whole minutes."""
+    if DEV.rewind_mode != "on":
+        return []
+    start = math.floor((now - 3.3 * 86400) / 60) * 60
+    return [(start, start + 3 * 3600)]
+
+
+def _rewind_state(now: float, scenario: str) -> dict:
+    if not _rewind_on(scenario):
+        return {"on": False, "keep_days": None, "since": None}
+    since = _rewind_since(now)
+    return {"on": True, "keep_days": REWIND_DAYS, "since": None if since is None else float(since)}
+
+
+def _worst(levels) -> str:
+    return max(levels, key=LEVELS.index, default="ok")
+
+
+def rewind_strip(rng: str, now: float, scenario: str) -> dict:
+    step, count = {"1h": (60, 60), "24h": (300, 288), "7d": (1800, 336)}[rng]
+    end = math.floor(now / step) * step
+    ts = [end - step * (count - 1 - i) for i in range(count)]
+    since, keep_from = _rewind_since(now), now - REWIND_DAYS * 86400
+    kept_from = now if since is None else since
+    gaps, windows = _rewind_gaps(now, scenario) + [(a, b, "unkept") for a, b in _rewind_unkept(now)], \
+        _windows(now, scenario)
+    levels = []
+    for t in ts:
+        lo, hi = max(t, kept_from), min(t + step, now)
+        if lo >= hi or any(g0 <= lo and hi <= g1 for g0, g1, _k in gaps):
+            levels.append(None)
+            continue
+        levels.append(_worst(w[1] for w in windows if w[3] < hi and w[4] > lo))
+    first = ts[0]
+    out_gaps = []
+    if kept_from > first:
+        out_gaps.append({"start": float(first), "end": round(float(kept_from), 1), "kind": "unkept"})
+    for g0, g1, kind in sorted(gaps):
+        g0, g1 = max(g0, first, kept_from), min(g1, now)
+        if g1 - g0 >= 120:
+            out_gaps.append({"start": round(float(g0), 1), "end": round(float(g1), 1), "kind": kind})
+    return {"range": rng, "step_s": step, "since": None if since is None else float(since),
+            "keep_from": round(keep_from, 1), "t": ts, "level": levels, "gaps": out_gaps}
+
+
+def _minute_kept(m: float, now: float, gaps) -> bool:
+    latest = math.floor(now / 60) * 60 - 60
+    return now - 90 * 86400 <= m <= latest and not any(g0 <= m < g1 for g0, g1, _k in gaps)
+
+
+def _nearest(m: float, now: float, gaps, way: int):
+    """The nearest minute on one side of m that would answer 200, or None."""
+    latest = math.floor(now / 60) * 60 - 60
+    oldest = math.ceil((now - 90 * 86400) / 60) * 60
+    x = min(m, latest) if way < 0 else max(m, oldest)
+    for _ in range(len(gaps) + 2):
+        inside = next((g for g in gaps if g[0] <= x < g[1]), None)
+        if inside is None:
+            break
+        x = (math.floor(inside[0] / 60) * 60 - 60) if way < 0 else math.ceil(inside[1] / 60) * 60
+    return float(x) if oldest <= x <= latest else None
+
+
+def moment(ts: float, now: float, scenario: str):
+    """(status, body) of GET /api/moment."""
+    gaps = _rewind_gaps(now, scenario)
+    m = math.floor(ts / 60) * 60
+    at = next((c for c in (m, m - 60, m + 60, m - 120, m + 120)
+               if abs(c - ts) <= 150 and _minute_kept(c, now, gaps)), None)
+    if at is None:
+        return 404, {"error": "no-moment", "before": _nearest(m, now, gaps, -1), "after": _nearest(m, now, gaps, 1)}
+    live = snapshot(now)
+    since = _rewind_since(now)
+    vitals_only = since is None or at < since or at < now - REWIND_DAYS * 86400 or \
+        any(a <= at < b for a, b in _rewind_unkept(now))
+    reach = {"busy": 25 * 60, "hot": 9 * 60, "on-battery": 52 * 60}.get(scenario, 10 ** 9)
+    sc = scenario if at >= DEV.since - reach else "calm"
+    s = sim(at + 30, sc)
+    windows = [w for w in _windows(now, scenario) if w[3] <= at < w[4]]
+    down = set(w[0] for w in windows)
+
+    def nulls(obj):
+        return {k: None for k in obj}
+
+    snap = dict(live)
+    snap.update({"ts": float(at), "at": float(at), "rewound": True, "kept": "vitals" if vitals_only else "full",
+                 "format": 1})
+    snap["host"] = dict(live["host"], boot_ts=None, uptime_s=None)
+    issues = []
+    for key, level, title, _start, _end in sorted(windows, key=lambda w: (-LEVELS.index(w[1]), w[3])):
+        if not any(i["key"] == key for i in issues):
+            issues.append({"key": key, "level": level, "title": title, "detail": None, "since": None,
+                           "next": None, "self_heals": None})
+    level = issues[0]["level"] if issues else "ok"
+    if issues:
+        summary = issues[0]["title"] + "." + (" %d more things needed a look." % (len(issues) - 1)
+                                               if len(issues) > 2 else " One more thing needed a look."
+                                               if len(issues) == 2 else "")
+    else:
+        summary = "All was well."
+    snap["verdict"] = {"level": level, "headline": HEADLINES[level], "summary": summary, "issues": issues}
+    cpu = live["cpu"]
+    snap["cpu"] = dict(cpu, pct=s["cpu"], load=[s["load1"], None, None], mhz_avg=None, mhz_max=None,
+                       per_thread=[dict(p, mhz=None) for p in s["per"]])
+    mem = live["mem"]
+    used = int(mem["total"] * s["mem"] / 100)
+    snap["mem"] = dict(nulls(mem), total=mem["total"], pct=s["mem"], used=used, available=mem["total"] - used,
+                       swap_total=mem["swap_total"], swap_pct=mem["swap_pct"])
+    main = _main_disk(at, scenario)
+    snap["disks"] = [main]
+    snap["disk_io"] = {"read_bps": s["rd"], "write_bps": s["wr"]}
+    snap["net_io"] = {"rx_bps": s["rx"], "tx_bps": s["tx"]}
+    ssd_c = round(33.9 + (s["temp"] - 58) * 0.12, 1)
+    snap["temps"] = {"cpu_c": s["temp"], "cpu_crit_c": live["temps"]["cpu_crit_c"],
+                     "sensors": [x for x in ({"key": "cpu", "label": "CPU", "c": s["temp"], "crit_c": 100.0},
+                                             {"key": "ssd", "label": "SSD", "c": ssd_c, "crit_c": 83.9})
+                                 if any(y["key"] == x["key"] for y in live["temps"]["sensors"])],
+                     "cores": [], "fans": [{"label": "Fan 1", "rpm": s["fan"]}] if live["temps"]["fans"] else []}
+    snap["nvme"] = dict(live["nvme"], temp_c=ssd_c) if live["nvme"] else None
+    battery = live["battery"]
+    snap["battery"] = dict(nulls(battery), present=battery["present"],
+                           pct=round(battery_pct(at, sc, DEV.since)) if battery["present"] else None,
+                           charger={"online": None, "kind": None, "max_w": None})
+    snap["net"] = {"iface": None, "ip": None, "rx_total": None, "tx_total": None, "wifi": None,
+                   "ping": {"gateway_ms": None, "internet_ms": None, "internet_ok": None},
+                   "tailscale": {"state": None, "ip": None, "name": None, "peers": []}}
+    snap["folders"] = {"ts": None, "base": None, "items": []}
+    snap["demos"] = {"ts": None, "items": []}
+    snap["updates"] = {"pending": None, "security": None, "reboot_required": None, "last_run_ts": None}
+    snap["forecast"] = None
+    snap["uptime"] = None
+    services = []
+    for svc in live["services"]:
+        if svc["found"] and (svc["first_seen"] or 0) > at:
+            continue                            # not there yet
+        fails = "service." + svc["key"] in down or (
+            svc["found"] and svc["state"] == "failed" and at >= (svc["since"] or 0))
+        state = "failed" if fails else ("healthy" if svc["scope"] == "probe" else "active")
+        services.append(dict(svc, state=state, ok=not fails, since=None, auto_restart=None, restarts=None,
+                             stopped_by=None, first_seen=None, new=False, can=[], open=None,
+                             mem=None if fails or svc["mem"] is None else int(svc["mem"] * (0.9 + 0.2 * _h("m", svc["key"], at)))))
+    snap["services"] = services
+    snap["doors"] = [dict(d, ok="door." + d["key"] not in down, detail=None, open=None) for d in live["doors"]]
+    snap["shares"] = [dict(x, ok="share." + x["key"] not in down, detail=None) for x in live["shares"]]
+    jobs = []
+    for job in live["jobs"]:
+        hour, minute, took = JOB_CLOCK.get(job["key"], (3, 0, 600))
+        start = _last_clock(at, hour, minute)
+        running = start <= at < start + took
+        last = start + took if not running else start - 86400 + took
+        jobs.append(dict(job, last_ts=round(last, 1), last_ok="job." + job["key"] not in down, running=running,
+                         next_ts=None, running_since=None, started_by=None, can_run=False))
+    snap["jobs"] = jobs
+    cont = live["containers"]
+    snap["containers"] = dict(cont, ts=None, more=0, items=[
+        dict(c, state="restarting" if "container." + c["name"] in down else
+             ("exited" if c["state"] == "exited" else "running"),
+             ok="container." + c["name"] not in down, image=None, health=None, since=None, restarts=None,
+             policy=None, ports=[], open=None, can=[]) for c in cont["items"]])
+    procs = _procs(at, sc)
+    trim = lambda rows: [dict(p, pid=None, user=None) for p in rows[:6]]      # noqa: E731
+    snap["procs"] = {"count": None, "by_cpu": trim(procs["by_cpu"]), "by_mem": trim(procs["by_mem"])}
+    snap["events"] = [e for e in _all_events(now) if e["ts"] <= at + 60][:40]
+    snap["actions"] = {k: (v if k == "logs" else False) for k, v in live["actions"].items()}
+    snap["machine"] = {"upgrade": {"offered": False, "why_not": "rewound", "say": None, "running": False,
+                                   "since": None, "last": None},
+                       "restart": {"offered": False, "why_not": "rewound", "say": None, "last_ts": None}}
+    snap["discover"] = dict(live["discover"], ts=None, more=0)
+    if vitals_only:
+        snap["verdict"] = {"level": None, "headline": None, "summary": None, "issues": []}
+        snap["cpu"]["per_thread"] = []
+        for name in ("services", "doors", "shares", "jobs"):
+            snap[name] = []
+        snap["containers"] = {"state": "off", "ts": None, "more": 0, "items": []}
+        snap["procs"] = {"count": None, "by_cpu": [], "by_mem": []}
+    return 200, snap
 
 
 # --------------------------------------------------------------------------- history
@@ -1079,10 +1824,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if path.startswith("/api/") and _rebooting():
+            return self._json({"error": "the made-up server is restarting"}, 503)
         if path == "/api/act/demo" and not PROXY:
             return self._act_demo()
         if path == "/api/act/service" and not PROXY:
             return self._act_service()
+        if path == "/api/act/job" and not PROXY:
+            return self._act_job()
+        if path == "/api/act/machine" and not PROXY:
+            return self._act_machine()
+        if path == "/api/act/container" and not PROXY:
+            return self._act_container()
         if path != "/api/act/agent" or DEV.agent_mode == "off" or PROXY:
             return self._send(405, b"Method Not Allowed\n", "text/plain; charset=utf-8", {"Allow": "GET, HEAD"})
         try:
@@ -1216,6 +1969,187 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             DEV.demo_lock.release()
 
+    def _not_allowed_method(self):
+        return self._send(405, b"Method Not Allowed\n", "text/plain; charset=utf-8", {"Allow": "GET, HEAD"})
+
+    def _press(self, fields: tuple[str, ...]):
+        """The checks every button shares. (body, None) when it may go on, else (None, the answer sent)."""
+        if DEV.agent_mode == "off":                 # no [actions] table at all
+            return None, self._not_allowed_method()
+        body = None
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(min(length, 1024)) or b"{}") if length <= 1024 else None
+        except (ValueError, OSError):
+            body = None
+        if (not isinstance(body, dict) or self.headers.get("X-Nadi-Action") != "1"
+                or any(not isinstance(body.get(f), str) for f in fields)):
+            return None, self._json({"ok": False, "error": "bad-request", "say": "Nadi could not read that request."}, 400)
+        if not DEV.can_act:
+            return None, self._json({"ok": False, "error": "not-allowed", "say": "This device may not press that."}, 403)
+        return body, None
+
+    def _journal(self, title: str, detail: str, kind: str = "action", level: str = "info") -> float:
+        now = round(time.time(), 1)
+        with DEV.cond:
+            DEV.agent_events.append({"ts": now, "level": level, "kind": kind, "title": title, "detail": detail,
+                                     "link": None})
+            DEV.version += 1
+            DEV.cond.notify_all()
+        return now
+
+    def _act_job(self):
+        """POST /api/act/job: Run now. /dev/jobs?mode= sets how it goes."""
+        body, sent = self._press(("job", "do"))
+        if sent:
+            return sent
+        if body["do"] != "run":
+            return self._json({"ok": False, "error": "bad-request", "say": "Nadi could not read that request."}, 400)
+        scenario = DEV.scenario
+        if not _jobs_on(scenario):
+            return self._json({"ok": False, "error": "not-enabled", "say": "No job here can be started from the page."}, 503)
+        key = body["job"]
+
+        def find():
+            return next((j for j in snapshot()["jobs"] if j["key"] == key), None)
+        job = find()
+        if job is None or key not in JOB_RUN:
+            return self._json({"ok": False, "error": "no-such-job", "say": "No job of that name can be started here."}, 404)
+        if job["running"]:
+            return self._json({"ok": True, "job": job, "say": "%s is already running, since %s ago."
+                               % (job["label"], _dur(time.time() - (job["running_since"] or time.time())))})
+        if not DEV.demo_lock.acquire(blocking=False):
+            return self._json({"ok": False, "error": "busy", "say": "Another press is still under way. Try again in a moment."}, 429)
+        try:
+            time.sleep(4.0 if DEV.jobs_mode == "slow" else 1.0)
+            if DEV.jobs_mode == "fail":
+                if job["scope"] == "system":
+                    return self._json({"ok": False, "error": "no-permission",
+                                       "say": "The server does not let Nadi start %s yet. Run ./deploy.sh root-setup "
+                                              "to allow it." % job["label"]}, 502)
+                return self._json({"ok": False, "error": "failed", "say": "systemd would not start %s." % job["label"]}, 502)
+            now = time.time()
+            with DEV.cond:
+                DEV.job_runs[key] = {"start": now, "end": now + JOB_RUN_S, "ok": True, "who": "Asha"}
+            self._journal("%s was started" % job["label"], "Asha started it from Nadi.")
+            return self._json({"ok": True, "job": find(), "say": "%s is running. Its row shows how it went." % job["label"]})
+        finally:
+            DEV.demo_lock.release()
+
+    def _act_machine(self):
+        """POST /api/act/machine: Install updates, Restart the server. /dev/machine?mode= sets how it goes."""
+        body, sent = self._press(("do",))
+        if sent:
+            return sent
+        verb = body["do"]
+        if verb not in ("upgrade", "restart"):
+            return self._json({"ok": False, "error": "bad-request", "say": "Nadi could not read that request."}, 400)
+        scenario = DEV.scenario
+        if not _machine_on(scenario):
+            return self._json({"ok": False, "error": "not-enabled", "say": "This Nadi has no server buttons."}, 503)
+        card = _machine(time.time(), scenario)
+        if verb == "upgrade" and card["upgrade"]["running"]:
+            return self._json({"ok": True, "machine": card, "say": "Updates are being installed already."})
+        part = card[verb]
+        if not part["offered"]:
+            return self._json({"ok": False, "error": "not-offered", "why_not": part["why_not"],
+                               "say": part["say"] or "That is not offered now."}, 409)
+        if not DEV.demo_lock.acquire(blocking=False):
+            return self._json({"ok": False, "error": "busy", "say": "Another press is still under way. Try again in a moment."}, 429)
+        try:
+            time.sleep(4.0 if DEV.machine_mode == "slow" else 1.0)
+            if DEV.machine_mode == "fail":
+                return self._json({"ok": False, "error": "no-permission",
+                                   "say": "The server does not let Nadi do that yet. Run ./deploy.sh root-setup to allow it."}, 502)
+            now = time.time()
+            if verb == "upgrade":
+                pending = (snapshot(now)["updates"].get("pending") or 0)
+                with DEV.cond:
+                    DEV.upgrade = {"start": now, "end": now + UPGRADE_S, "packages": pending}
+                self._journal("Installing updates", "Asha asked Nadi to install them.")
+                return self._json({"ok": True, "machine": _machine(now, scenario),
+                                   "say": "Updates are being installed. This card says when they are done."})
+            self._journal("Restarted from Nadi", "Asha asked for it.")
+            with DEV.cond:
+                DEV.restart = {"asked": now, "back": now + 1.5 + REBOOT_S}
+            return self._json({"ok": True, "machine": _machine(now, scenario),
+                               "say": "The server is restarting. It takes about two minutes, and this page comes back by itself."})
+        finally:
+            DEV.demo_lock.release()
+
+    def _act_container(self):
+        """POST /api/act/container: restart one container. /dev/containers?mode= sets how it goes."""
+        body, sent = self._press(("container", "do"))
+        if sent:
+            return sent
+        if body["do"] != "restart":
+            return self._json({"ok": False, "error": "bad-request", "say": "Nadi could not read that request."}, 400)
+        scenario = DEV.scenario
+        if not _container_restart_on(scenario):
+            return self._json({"ok": False, "error": "not-enabled", "say": "Containers cannot be restarted from this Nadi."}, 503)
+        name = body["container"]
+
+        def find():
+            return next((c for c in _containers(time.time(), scenario)["items"] if c["name"] == name), None)
+        item = find()
+        if item is None:
+            return self._json({"ok": False, "error": "no-such-container", "say": "No container of that name is listed now."}, 404)
+        if "restart" not in item["can"]:
+            return self._json({"ok": False, "error": "not-offered", "say": "%s cannot be restarted now." % name}, 409)
+        if not DEV.demo_lock.acquire(blocking=False):
+            return self._json({"ok": False, "error": "busy", "say": "Another press is still under way. Try again in a moment."}, 429)
+        try:
+            time.sleep(4.0 if DEV.containers_mode == "slow" else 1.2)
+            if DEV.containers_mode == "fail":
+                return self._json({"ok": False, "error": "failed", "say": "Docker could not restart %s." % name}, 502)
+            with DEV.cond:
+                DEV.container_changes[name] = round(time.time(), 1)
+            self._journal("%s was restarted" % name, "Asha asked Nadi to restart it.")
+            return self._json({"ok": True, "container": find(), "say": "%s was restarted." % name})
+        finally:
+            DEV.demo_lock.release()
+
+    def _logs(self, q: dict):
+        """GET /api/logs, with the checks in the order API.md gives."""
+        def one(name):
+            values = q.get(name) or []
+            return values[-1] if values else None
+        bad = {"ok": False, "error": "bad-request", "say": "Nadi could not read that request."}
+        if self.headers.get("X-Nadi-Action") != "1":
+            return self._json(bad, 400)
+        scenario = DEV.scenario
+        if not _logs_on(scenario):
+            return self._json({"ok": False, "error": "not-enabled", "say": "This Nadi shows no logs."}, 503)
+        if not DEV.can_act or DEV.logs_mode == "forbidden":
+            return self._json({"ok": False, "error": "not-allowed", "say": "Only the people in allow may read logs."}, 403)
+        kind, key, after, until = one("kind"), one("key"), one("after"), one("until")
+        if kind not in ("service", "job", "upgrade") or (kind == "upgrade") != (key is None):
+            return self._json(bad, 400)
+        if after is not None and not CURSOR_RE.fullmatch(after):
+            return self._json(bad, 400)
+        if until is not None:
+            try:
+                until = float(until)
+                if not math.isfinite(until):
+                    raise ValueError
+            except ValueError:
+                return self._json(bad, 400)
+            if after is not None:
+                return self._json(bad, 400)
+        now = time.time()
+        status, body = logs_answer(kind, key, after, until, snapshot(now), now)
+        if status != 200:
+            return self._json(body, status)
+        who = self.client_address[0]
+        if now - DEV.log_asks.get(who, 0) < 1.0:
+            return self._send(429, json.dumps({"ok": False, "error": "too-many",
+                                               "say": "Asked too often. Try again in a second."}).encode(),
+                              "application/json; charset=utf-8", {"Cache-Control": "no-store", "Retry-After": "1"})
+        DEV.log_asks[who] = now
+        if DEV.logs_mode == "slow":
+            time.sleep(2.0)
+        return self._json(body)
+
     do_PUT = do_DELETE = do_PATCH = do_POST
 
     def do_GET(self):
@@ -1255,8 +2189,40 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/dev/reset":
             DEV.threads, DEV.agent_events = {}, []
             DEV.demos_mode, DEV.demo_changes, DEV.service_changes = "ok", {}, {}
+            DEV.logs_mode = DEV.jobs_mode = DEV.machine_mode = DEV.containers_mode = DEV.containers_file = "ok"
+            DEV.discover_mode = DEV.open_mode = DEV.rewind_mode = "on"
+            DEV.restart_why = None
+            DEV.forget_presses()
             DEV.set()
             return self._json({"ok": True})
+        switches = {"/dev/logs": ("logs_mode", LOG_MODES), "/dev/jobs": ("jobs_mode", JOB_MODES),
+                    "/dev/machine": ("machine_mode", MACHINE_MODES),
+                    "/dev/containers": ("containers_mode", CONTAINER_MODES),
+                    "/dev/discover": ("discover_mode", ON_OFF), "/dev/open": ("open_mode", ON_OFF),
+                    "/dev/rewind": ("rewind_mode", REWIND_MODES)}
+        if path in switches:
+            attr, modes = switches[path]
+            mode = (q.get("mode") or [getattr(DEV, attr)])[0]
+            if mode not in modes:
+                return self._json({"ok": False, "error": f"unknown mode, use one of {list(modes)}"}, 400)
+            setattr(DEV, attr, mode)
+            if path == "/dev/rewind" and mode == "young":
+                DEV.rewind_young = time.time() - 50 * 60
+            extra = {}
+            if path == "/dev/containers" and q.get("file"):
+                file = q["file"][0]
+                if file not in CONTAINER_FILES:
+                    return self._json({"ok": False, "error": f"unknown file, use one of {list(CONTAINER_FILES)}"}, 400)
+                DEV.containers_file = file
+                extra["file"] = file
+            if path == "/dev/machine" and q.get("why_not"):
+                why = q["why_not"][0]
+                if why not in RESTART_WHY + ("as",):
+                    return self._json({"ok": False, "error": f"unknown why_not, use one of {list(RESTART_WHY) + ['as']}"}, 400)
+                DEV.restart_why = None if why == "as" else why
+                extra["why_not"] = why
+            DEV.set()
+            return self._json(dict({"ok": True, attr: mode}, **extra))
         if path == "/dev/forecast":
             mode = (q.get("mode") or [""])[0]
             if mode not in FORECAST_MODES:
@@ -1269,6 +2235,11 @@ class Handler(BaseHTTPRequestHandler):
                                "can_act": DEV.can_act, "agent_mode": DEV.agent_mode,
                                "forecast_mode": DEV.forecast_mode,
                                "demos_mode": DEV.demos_mode, "demo_modes": DEMO_MODES,
+                               "logs_mode": DEV.logs_mode, "jobs_mode": DEV.jobs_mode,
+                               "machine_mode": DEV.machine_mode, "restart_why": DEV.restart_why,
+                               "containers_mode": DEV.containers_mode, "containers_file": DEV.containers_file,
+                               "discover_mode": DEV.discover_mode, "open_mode": DEV.open_mode,
+                               "rewind_mode": DEV.rewind_mode,
                                "scenarios": SCENARIOS, "stream_modes": STREAM_MODES, "agent_modes": AGENT_MODES})
         if path == "/sw.js":
             script = _worker_script()
@@ -1280,6 +2251,8 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/"):
             if DEV.stream_mode == "down":
                 return self._json({"error": "mock is playing dead"}, 503)
+            if _rebooting() and not PROXY:
+                return self._json({"error": "the made-up server is restarting"}, 503)
             if PROXY:
                 return self._proxy(self.path)
             if path == "/api/now":
@@ -1288,7 +2261,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "ts": round(time.time(), 1), "version": VERSION})
             if path == "/api/me":
                 on = DEV.agent_mode != "off"
-                return self._json({"can_act": on and DEV.can_act, "name": "Asha" if on else None,
+                return self._json({"can_act": on and DEV.can_act,
+                                   "may_read_logs": on and DEV.can_act and _logs_on(DEV.scenario),
+                                   "name": "Asha" if on else None,
                                    "device": "phone" if on else None,
                                    "why": None if on and DEV.can_act else "not-allowed" if on else "not-enabled"})
             if path == "/api/brief":
@@ -1307,6 +2282,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(history(rng))
             if path == "/api/stream":
                 return self._stream()
+            if path == "/api/logs":
+                return self._logs(q)
+            if path in ("/api/rewind", "/api/moment"):
+                if not _rewind_on(DEV.scenario):
+                    return self._json({"error": "not-enabled"}, 404)
+                if DEV.rewind_mode == "broken":
+                    return self._json({"error": "unavailable"}, 503)
+                now = time.time()
+                if path == "/api/rewind":
+                    rng = (q.get("range") or ["24h"])[-1]
+                    if rng not in ("1h", "24h", "7d"):
+                        return self._json({"error": "range must be one of 1h, 24h, 7d"}, 400)
+                    return self._json(rewind_strip(rng, now, DEV.scenario))
+                try:
+                    ts = float((q.get("ts") or [""])[-1])
+                    if not math.isfinite(ts):
+                        raise ValueError
+                except ValueError:
+                    return self._json({"error": "ts must be a time in Unix seconds"}, 400)
+                status, body = moment(ts, now, DEV.scenario)
+                return self._json(body, status)
             return self._json({"error": "not found"}, 404)
 
         return self._static(path)
@@ -1387,7 +2383,7 @@ class Handler(BaseHTTPRequestHandler):
             next_at = time.time()
             while True:
                 mode = DEV.stream_mode
-                if mode == "down":
+                if mode == "down" or _rebooting():
                     return                                  # cut the stream
                 if mode == "hold":
                     if time.time() - last_ping > 15:

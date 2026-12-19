@@ -188,6 +188,8 @@ html[data-theme="light"] .topbar { background-image: url("../icons/grain.png"); 
 .edge { position: fixed; inset: 0 0 auto; z-index: 29; height: 12px; pointer-events: none; display: none; }
 .edge-light { background: #f3ede1; }
 .edge-dark { background: #0f1124; }
+.edge-light-dim { background: #b2ab9e; }
+.edge-dark-dim { background: #0a0b19; }
 html[data-theme="light"] .edge-light, html[data-theme="dark"] .edge-dark { display: block; }
 /* iOS paints a plain colour there, so the paper's grain fades in below it instead of starting at a line */
 @media (display-mode: standalone) {
@@ -757,6 +759,20 @@ html[data-conn="stale"] .tiles, html[data-conn="lost"] .tiles { opacity: .62; tr
 .sheet.is-dragging { transition: none; }
 .sheet::backdrop { background: var(--backdrop, rgba(30, 24, 18, .4)); opacity: 0; transition: opacity .3s; }
 .sheet.is-open::backdrop { opacity: 1; }
+/* On a phone the strip behind the clock dims with the page. iOS finds no .edge under a backdrop that
+   covers it, so the backdrop starts below it, and the top bar dims that slice at the same pace. The
+   dim colours are --bg under --backdrop. */
+@media (max-width: 1023.98px) {
+  .sheet::backdrop { top: 12px; }
+  .topbar::after {
+    content: ""; position: absolute; inset: 0 0 auto; height: 12px; pointer-events: none;
+    background: var(--backdrop); opacity: 0; transition: opacity .3s;
+  }
+  html:has(.sheet.is-open) .topbar::after { opacity: 1; }
+  html:has(.sheet.is-open) .edge { display: none; }
+  html[data-theme="light"]:has(.sheet.is-open) .edge-light-dim,
+  html[data-theme="dark"]:has(.sheet.is-open) .edge-dark-dim { display: block; }
+}
 .sheet-in { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .sheet-grab { display: grid; place-items: center; height: 22px; flex: none; touch-action: none; cursor: grab; }
 .sheet-grab i { width: 40px; height: 4.5px; border-radius: 3px; background: var(--line-2); }

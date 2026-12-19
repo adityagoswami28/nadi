@@ -19,6 +19,9 @@
   font: italic 400 17px/1.45 var(--font-serif); color: var(--ink-2); text-wrap: pretty;
 }
 .room:focus-visible { outline-offset: 6px; border-radius: var(--r-small); }
+/* Safari gives the room the focus when something in it is tapped, and outlines it once a closed card
+   hands the focus back. The outline is for keys, so a tap leaves it out; the focus itself stays. */
+html.by-pointer .room:focus-visible { outline: none; }
 
 /* ------------------------------------------------------------------ Rewind's shells (js/rewind.js fills them) */
 /* the time bar: on a phone in the page, between the room and the tabs; from a tablet up docked

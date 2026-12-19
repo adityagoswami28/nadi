@@ -180,6 +180,22 @@ code, .mount { font-family: var(--font-mono); font-size: .86em; }
 }
 /* by day it is the same paper as the page */
 html[data-theme="light"] .topbar { background-image: url("../icons/grain.png"); background-size: 128px 128px; }
+/* The strip behind an iPhone's clock, when Nadi is on the Home Screen. iOS paints it, not the page.
+   It ignores theme-color there: it takes the colour of what is pinned to the top of the page, and it
+   looks again only when another element is pinned there, not when the same one changes its colour.
+   So each theme has an element of its own, hidden behind the top bar, and a switch of the theme swaps
+   them. iOS overlooks one that is only 3px high. */
+.edge { position: fixed; inset: 0 0 auto; z-index: 29; height: 12px; pointer-events: none; display: none; }
+.edge-light { background: #f3ede1; }
+.edge-dark { background: #0f1124; }
+html[data-theme="light"] .edge-light, html[data-theme="dark"] .edge-dark { display: block; }
+/* iOS paints a plain colour there, so the paper's grain fades in below it instead of starting at a line */
+@media (display-mode: standalone) {
+  html[data-theme="light"] .topbar {
+    background-image: linear-gradient(var(--bg), transparent), url("../icons/grain.png");
+    background-size: 100% 100%, 128px 128px;
+  }
+}
 .topbar-in {
   display: flex; align-items: center; justify-content: space-between;
   height: 56px; max-width: 1320px; margin: 0 auto;

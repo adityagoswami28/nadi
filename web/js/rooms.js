@@ -392,6 +392,9 @@ export function initRooms(given = {}) {
   pager.addEventListener("scroll", onPagerScroll, { passive: true });
   pager.addEventListener("scrollend", settle);
   document.addEventListener("click", onLink);
+  // whether a finger or a mouse came last, or a key: rooms.css draws a room's outline only for keys
+  document.addEventListener("pointerdown", () => root.classList.add("by-pointer"), { capture: true, passive: true });
+  document.addEventListener("keydown", () => root.classList.remove("by-pointer"), true);
   // a turned or resized phone: the same room, at its new width
   let sizeRaf = 0;
   window.addEventListener("resize", () => {

@@ -43,6 +43,7 @@ DEFAULTS = {
     "agent": None,      # None = no agent button; else {"command", "project", "per_hour", "launcher"}
     "demos": None,      # None = no list of demos; else {"roots": [...], "never": [...]} (demos.py)
     "logs": None,       # None = nobody reads logs from the page; else {"lines": 10 to 200}
+    "watch": None,      # None = a found service can't be added from the page; else {"buttons": [...]} (watching.py)
     "machine": None,    # None = no "Install updates" or "Restart the server"; else {"upgrade": bool, "restart": bool}
 }
 
@@ -68,8 +69,10 @@ STATE_KEY = "agent"     # where the threads live in the store's `state` table
 SYSTEMD_RUN = ("systemd-run", "--user", "--quiet", "--collect", "--pipe", "--wait",
                "-p", "MemoryMax=768M", "-p", "RuntimeMaxSec=60", "--")
 
-_ACTION_KEYS = ("allow", "serve", "agent", "demos", "logs", "machine")
+_ACTION_KEYS = ("allow", "serve", "agent", "demos", "logs", "machine", "watch")
 _LOGS_KEYS = ("lines",)
+_WATCH_KEYS = ("buttons",)
+BUTTONS = ("start", "stop", "restart")      # what a [[services]] entry may let a person do
 _MACHINE_KEYS = ("upgrade", "restart")
 _AGENT_KEYS = ("command", "project", "per_hour", "launcher")
 _LOGIN_RE = re.compile(r"^[^\s\x00-\x1f\x7f]{1,254}$")
@@ -110,6 +113,16 @@ def _path(table, key, what, example):
         # systemd-run's service manager would read `$NAME` in an argument as a variable and fill it in
         raise ConfigError("[actions.agent] %s must not hold a $ sign: write the path out in full" % key)
     return value
+
+
+def check_buttons(buttons, where):
+    """A list of button words, as in a `[[services]]` entry and in `[actions.watch]`."""
+    if (not isinstance(buttons, list) or any(not isinstance(b, str) or b not in BUTTONS for b in buttons)
+            or len(set(buttons)) != len(buttons)):
+        raise ConfigError('%s buttons must be a list of "start", "stop" and "restart"' % where)
+    if "stop" in buttons and "start" not in buttons:
+        raise ConfigError('%s buttons with "stop" need "start" too, so that a stop can be undone' % where)
+    return buttons
 
 
 def check_settings(table):
@@ -187,6 +200,13 @@ def check_settings(table):
             if not isinstance(value, bool):
                 raise ConfigError("[actions.machine] %s must be true or false, not %r" % (key, value))
             out["machine"][key] = value
+
+    if "watch" in table:
+        watch = table["watch"]
+        if not isinstance(watch, dict):
+            raise ConfigError("[actions.watch] must be a table")
+        _known(watch, _WATCH_KEYS, "[actions.watch]")
+        out["watch"] = {"buttons": list(check_buttons(watch.get("buttons", []), "[actions.watch]"))}
     return out
 
 

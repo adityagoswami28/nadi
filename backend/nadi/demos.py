@@ -634,9 +634,9 @@ class Demos:
         self.enabled = bool(table)
         self.store = store
         self.on_event = on_event
-        self.buttons = {s["key"]: s for s in services if s.get("buttons") and s["scope"] == "user"}
-        self.on = self.enabled or bool(self.buttons)        # is there anything here to press?
-        self.watched = frozenset(watched) | {s["unit"] for s in self.buttons.values()}
+        self.root = root
+        self._own = own
+        self._take(services, watched)
         self.run = run or slow.run
         self.clock = time.time
         self.mono = time.monotonic
@@ -663,9 +663,26 @@ class Demos:
             return                            # nothing below runs on a Nadi without [actions.demos] or buttons
         if self.enabled:
             self.finder = finder or Finder(table, root, port)
-        self.own = frozenset(own) if own is not None else frozenset(
-            services_of(root.all_text("/proc/%d/cgroup" % os.getpid()), os.getuid()))
+        self._wake()
+
+    def _take(self, services, watched=()):
+        self.buttons = {s["key"]: s for s in services if s.get("buttons") and s["scope"] == "user"}
+        self.on = self.enabled or bool(self.buttons)        # is there anything here to press?
+        self.watched = frozenset(watched) | {s["unit"] for s in self.buttons.values()}
+
+    def _wake(self):
+        """What is needed only once there is something to press."""
+        self.own = frozenset(self._own) if self._own is not None else frozenset(
+            services_of(self.root.all_text("/proc/%d/cgroup" % os.getpid()), os.getuid()))
         self._load()
+
+    def watch_services(self, services):
+        """The `[[services]]` are these from now on ("Watch it" added one, or took one out)."""
+        was_on = self.on
+        with self._lock:
+            self._take(services, [s["unit"] for s in services if s["scope"] == "user"])
+        if self.on and not was_on:
+            self._wake()
 
     # ---- what is remembered
 

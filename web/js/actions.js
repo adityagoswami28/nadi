@@ -202,8 +202,8 @@ export function forgetServiceFailure(key) {
 
 /** The services of a reading, with what the server just answered laid over one that does not show it yet. */
 export function withServiceHolds(list) {
-  if (!svcHolds.size || past.on) return list;          // a press of now never draws over the past
-  return list.map((svc) => {
+  if (past.on) return list;                            // a press of now never draws over the past
+  return withWatchHolds(list).map((svc) => {
     const hold = svcHolds.get(svc.key);
     if (!hold) return svc;
     if ((svc.state === hold.entry.state && svc.since === hold.entry.since) || Date.now() - hold.at > SERVICE_HOLD_MS) {
@@ -232,6 +232,72 @@ export async function actOnService(key, verb) {
   tell();
 }
 
+// ---------------------------------------------------------------- "Watch it" on a service Nadi found by itself
+
+const WATCH_SAY = {
+  403: "This device is not allowed to change what Nadi watches.",
+  404: "Nadi does not list that service any more.",
+  405: "This Nadi can't add services from the page.",
+  429: "Another change to the settings is still under way. Try again in a moment.",
+  other: "That did not work, and nothing was changed. Nadi's log on the server says why.",
+  network: "The server did not answer. This card will show whether anything changed.",
+  slow: "This is taking long. This card will show whether anything changed.",
+};
+
+// Kept by the service's unit: its key changes when it joins the settings, and when it leaves them again.
+const watchActs = new Map();        // unit -> { phase: "working" | "done" | "failed", verb, say, from }
+const watchHolds = new Map();       // unit -> { entry, at }: what the server answered, until a reading agrees
+
+/** What was pressed for this found (or added) service and how it goes, or null. */
+export function watchState(unit) { return watchActs.get(unit) || null; }
+
+/** The note was closed: "done" has been seen, and a failed try is over. */
+export function forgetWatch(unit) {
+  if (watchActs.get(unit)?.phase !== "working") watchActs.delete(unit);
+}
+
+function withWatchHolds(list) {
+  if (!watchHolds.size && !watchActs.size) return list;
+  const out = [];
+  for (const svc of list) {
+    const mine = svc.scope === "user";
+    const act = mine ? watchActs.get(svc.unit) : null;
+    // A reading may know its new name before the press has its answer. The row waits for the answer,
+    // so that the note open on it goes along.
+    if (act?.phase === "working" && svc.key !== act.from.key) { out.push(act.from); continue; }
+    const hold = mine ? watchHolds.get(svc.unit) : null;
+    if (hold && (svc.key === hold.entry?.key || Date.now() - hold.at > SERVICE_HOLD_MS)) watchHolds.delete(svc.unit);
+    else if (hold) { if (hold.entry) out.push(hold.entry); continue; }
+    out.push(svc);
+  }
+  return out;
+}
+
+/**
+ * Put a found service into the settings ("add"), or take one that was added here out again
+ * ("remove"). `moved(from, to)` is told its old and new key before the page is drawn again.
+ */
+export async function watchService(svc, verb, moved) {
+  const unit = svc.unit;
+  if (past.on || watchActs.get(unit)?.phase === "working") return;
+  watchActs.set(unit, { phase: "working", verb, say: null, from: svc });
+  tell();
+  const res = await postAction("/api/act/watch", { service: svc.key, do: verb }, 40000);
+  const body = res.body;
+  if (res.ok && body?.ok === true) {
+    const entry = body.service && body.service.unit === unit ? body.service : null;
+    watchHolds.set(unit, { entry, at: Date.now() });
+    if (verb === "add") watchActs.set(unit, { phase: "done", verb, say: null });
+    else watchActs.delete(unit);
+    if (entry && entry.key !== svc.key) moved?.(svc.key, entry.key);
+  } else {
+    const say = res.failed ? WATCH_SAY[res.failed] : text(body?.say) || WATCH_SAY[res.status] || WATCH_SAY.other;
+    watchActs.set(unit, { phase: "failed", verb, say: say.slice(0, 300) });
+    if (body?.error === "not-allowed") askWho();      // who may act has changed since we asked
+  }
+  tell();
+}
+
 // ---------------------------------------------------------------- the promise at the foot of the page
 
 /** One true sentence on what this Nadi does, for what its settings have switched on (snapshot.actions). */
@@ -240,6 +306,10 @@ export function footPromise(actions) {
   const things = [actions?.demos === true && "a demo", actions?.services === true && "a service"].filter(Boolean).join(" or ");
   if (agent && things) return `It looks, and only when you tell it to does it ask an agent, or stop or start ${things}.`;
   if (things) return `It looks, and stops or starts ${things} only when you tell it to.`;
+  if (actions?.watch === true) {
+    return agent ? "It looks, and only when you tell it to does it ask an agent, or add a service to its settings."
+      : "It looks, and adds a service to its own settings only when you tell it to.";
+  }
   if (agent) return "It only looks, and asks an agent to look closer when you tell it to.";
   return "It only looks, it never changes anything.";
 }

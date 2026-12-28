@@ -39,6 +39,7 @@ is set in a settings file: see `nadi.example.toml` and the README.
 | `POST /api/act/job` | Start one scheduled job now (below, "Run now"). `405` unless actions are switched on |
 | `POST /api/act/machine` | Install updates or restart the server (below, "The server card"). `405` unless actions are switched on |
 | `POST /api/act/container` | Restart one Docker container (below, "Containers"). `405` unless actions are switched on |
+| `POST /api/act/watch` | Put a service Nadi found by itself into the settings file, or take it out again (below, "Watch it"). `405` unless actions are switched on |
 | `GET /api/logs?kind=…&key=…` | The newest lines of a service's or a job's log, for the people in `allow` only (below, "Logs") |
 | `GET /api/rewind?range=1h\|24h\|7d` | The strip of kept moments, for Rewind (below). `404` unless `[rewind]` is set |
 | `GET /api/moment?ts=…` | The server as it was at one minute, in the shape of `/api/now` (below, "Rewind"). `404` unless `[rewind]` is set |
@@ -56,7 +57,7 @@ the battery every 10 s on battery power and every 30 s while plugged in. Everyth
 ```json
 {
   "ts": 1797222662.1,
-  "version": "1.6.0",
+  "version": "1.7.0",
   "host": {
     "name": "homelab",
     "model": "15-inch laptop",
@@ -150,12 +151,13 @@ the battery every 10 s on battery power and every 30 s while plugged in. Everyth
      "unit": "media-server.service", "state": "active", "ok": true, "since": 1796893300.0, "mem": 593494016,
      "auto_restart": true, "restarts": 0, "stopped_by": null, "can": ["restart", "stop"],
      "found": false, "first_seen": null, "new": false,
-     "open": {"url": "https://homelab.example.ts.net:8443/", "from": "serve", "public": false}, "logs": true},
+     "open": {"url": "https://homelab.example.ts.net:8443/", "from": "serve", "public": false}, "logs": true,
+     "watch": null},
     {"key": "auto.recipe-box", "label": "Recipe box", "what": "", "scope": "user", "unit": "recipe-box.service",
      "state": "active", "ok": true, "since": 1797200000.0, "mem": 88000000, "auto_restart": true, "restarts": 0,
-     "stopped_by": null, "can": [], "found": true, "first_seen": 1797199700.0, "new": true, "open": null, "logs": true}
+     "stopped_by": null, "can": [], "found": true, "first_seen": 1797199700.0, "new": true, "open": null, "logs": true, "watch": "add"}
   ],
-  "discover": {"on": true, "ts": 1797222400.0, "more": 0},
+  "discover": {"on": true, "ts": 1797222400.0, "more": 0, "file": "~/nadi/nadi.toml", "buttons": ["start", "stop"]},
   "doors": [
     {"key": "ssh", "label": "SSH", "what": "Terminal login from a laptop or phone", "ok": true, "detail": "Listening on port 22",
      "open": null},
@@ -207,7 +209,7 @@ the battery every 10 s on battery power and every 30 s while plugged in. Everyth
                  "swap_used": [50, 80], "disk_used": [80, 90, 95], "battery_health": 70, "battery_low": 20,
                  "disk_days": 14},
   "actions": {"agent": false, "demos": false, "services": true, "logs": true, "jobs": true, "containers": true,
-              "machine": true},
+              "machine": true, "watch": true},
   "demos": {"ts": 1797222650.0, "items": [
     {"id": "u-3f9a1c2b7d", "kind": "unit", "name": "Garden notes", "project": "garden-notes", "ports": [8420],
      "state": "running", "since": 1797000000.0, "mem": 212000000, "can_start": false},
@@ -290,6 +292,9 @@ Notes on fields:
 - `services[].found` is `true` for a service Nadi found by itself (see "Services Nadi found by itself"), `false`
   for one from the settings. `first_seen` is when Nadi first saw a found one, `null` for the others. `new` is `true`
   for 7 days after `first_seen`, and never for what Nadi found on its very first look.
+- `services[].watch` is what `POST /api/act/watch` would do with the service: `"add"` for a found one, `"remove"` for
+  one that was added with it, else `null` (always `null` without `[actions.watch]`). Whether this visitor may press is
+  `can_act` of `GET /api/me`.
 - `services[].open` and `doors[].open` are the address of the thing's own page, or `null` (see "Open").
 - `services[].logs` and `jobs[].logs` say whether the thing has a log Nadi can show: `true` for a unit (`user` or
   `system`, found or from the settings) while `[actions.logs]` is set, `false` for a probe and whenever
@@ -364,7 +369,8 @@ The shape never changes. A part that is missing shows up as `null` readings or a
 | services, doors, shares or jobs set up | the list is `[]` |
 | history yet (a first start) | `forecast` has `state: "learning"` and `null` numbers; `uptime` is `{"since_ts": null, "pct_30d": null, "days": [], "outages": []}` |
 | `[actions]` table | `actions.agent` and `actions.demos` are `false`, issues have no `thread` key, `demos` is `{"ts": null, "items": []}`, `POST /api/act/agent` and `POST /api/act/demo` are `405` |
-| `[discover]` table | `discover` is `{"on": false, "ts": null, "more": 0}`, and no service has `found: true` |
+| `[discover]` table | `discover.on` is `false`, `ts` `null`, `more` `0`, and no service has `found: true` |
+| `[actions.watch]` table | every `watch` is `null`, `actions.watch` is `false`, `discover.buttons` is `[]`, `POST /api/act/watch` is `503` |
 | `[open]` table and no `open` in the settings | every `open` is `null` |
 | `[actions.logs]` table | every `logs` is `false`, `actions.logs` is `false`, `may_read_logs` is `false`, `GET /api/logs` is `503` |
 | `[containers]` table | `containers` is `{"state": "off", "ts": null, "more": 0, "items": []}`, `actions.containers` is `false` |
@@ -614,6 +620,8 @@ snapshot:
 | `on` | `true` when `[discover]` is set |
 | `ts` | When Nadi last looked, `null` before the first look |
 | `more` | How many more it found than the 24 it lists |
+| `file` | Where the settings file is on the server, `null` when Nadi runs without one. A path in the home folder starts with `~`, so it does not name the account |
+| `buttons` | The buttons a service gets when it is added from the page (`[actions.watch] buttons`), `[]` when that is off |
 
 A unit is listed when all of these hold: its unit file is in `~/.config/systemd/user` or
 `~/.local/share/systemd/user` (not generated, not made for one run with `systemd-run`, not from a package); it is
@@ -627,9 +635,12 @@ A found service is an entry of `services` with:
   `_ . -` turned into `-`, cut to 64 characters. When two units end up with the same key, the second (by unit
   name) gets `-` and the first 6 hex digits of the SHA-256 of its unit name at the end, inside the 64. A key in
   the settings file can never start with `auto.` (Nadi refuses such a file), so the two never meet.
-- `label`: the unit's `Description`, made one line and cut to 60 characters, else the unit's name. It is text
-  someone else wrote: shown, never used as a command or a path.
-- `what`: `""`. `scope`: `user`. `unit`: the unit's name. `found`: `true`.
+- `label` and `what`: from the unit's `Description`, made one line. Up to 60 characters it is the `label` as it is,
+  and `what` is `""`. A longer one is often "Name: what it does". So when a `: `, ` - `, `; `, `. ` or ` (` comes
+  within the first 60 characters, what is before it is the `label` and what comes after it is `what`. Without
+  such a place the `label` is as many whole words as fit, with `…`. `what` has at most 160 characters. No
+  description: the unit's name. It is text someone else wrote: shown, never used as a command or a path.
+- `scope`: `user`. `unit`: the unit's name. `found`: `true`.
 - `state`, `ok`, `since`, `mem`, `auto_restart`, `restarts` as for a watched service. `stopped_by`: `null`.
   `can`: `[]`. `open` and `logs` as for any service.
 - `first_seen` and `new` (above). Everything the first look after Nadi starts with `[discover]` finds counts as
@@ -643,6 +654,44 @@ that fails stays listed while it is failed, even when it is not enabled (a unit 
 a failed unit of Nadi's user whose unit file lies in those two folders raises no `unit.<name>` issue either while
 `[discover]` is on, unless `[[services]]` names it, also when it failed before Nadi listed it.
 `systemctl` that hangs or fails: the last list stays for 3 looks, then no found services are listed.
+
+### Watch it (`POST /api/act/watch`)
+
+With `[actions.watch]` in the settings, one press puts a found service into the settings file, and Nadi watches it
+from that moment, without a restart. The request is checked exactly like `POST /api/act/agent`:
+`{"service": "auto.recipe-box", "do": "add"}`. `do` is `add` or `remove`. Nothing else in the request is looked at.
+
+`add` takes the `key` of a found service, which Nadi looks up in its own list. It writes one `[[services]]` block after
+the last one in the file, made from the unit it found: `key` (the found one without `auto.`, with `-2` and so on when
+that is taken), `label`, `what` when there is one, `scope`, `unit`, and `buttons` as in `[actions.watch]`. A comment
+above it says when it was added. A unit the file names already is not added again: that entry counts, and the answer
+has `existing: true`. `remove` takes the `key` of a service that was added this way, and takes that same block out
+again. It does so only while the block is in the file as Nadi wrote it. An entry a person wrote or changed is theirs.
+
+How the file is changed. Under a lock that `deploy.sh` takes too, Nadi reads the file, puts the lines in, and reads the
+result again: it must say what the old file said plus that one entry, and pass every check Nadi makes at a start. Then
+it is written beside the old one, with the old one's permissions, and renamed over it. When anything on the way fails,
+or the file was saved by someone else meanwhile, the old file stays and Nadi goes on as before. Any other change in
+the file still waits for the next start.
+
+| Status | Body | When |
+|---|---|---|
+| `200` | `{"ok": true, "existing": false, "service": {…}, "say": "…"}` | Done. `service` is the entry of `services` as it is now, under its new key. After a `remove` it is the found service again, or `null` when Nadi does not find it |
+| `400` | `{"ok": false, "error": "bad-request", "say": "…"}` | Not JSON, too long, no `service`, a `do` that is neither of the two, or a missing header |
+| `403` | `{"ok": false, "error": "not-allowed", "say": "…"}` | The caller may not act, or the `Origin` is wrong |
+| `404` | `{"ok": false, "error": "no-such-service", "say": "…"}` | Nadi lists no such service |
+| `404` | `{"ok": false, "error": "not-added", "say": "…"}` | `remove` for a service that was not added from the page |
+| `405` | plain text | Actions are switched off |
+| `409` | `{"ok": false, "error": "bad-settings", "say": "…"}` | The file has a mistake in it, or is gone. Nadi's log says what is wrong |
+| `409` | `{"ok": false, "error": "edited", "say": "…"}` | `remove`, and a person changed the entry since |
+| `409` | `{"ok": false, "error": "changed", "say": "…"}` | Someone else saved the file at that moment |
+| `409` | `{"ok": false, "error": "no-place", "say": "…"}` | The services are written in a form a block cannot be added to (`services = [ … ]`) |
+| `429` | `{"ok": false, "error": "busy", "say": "…"}` | Another change to the file is still under way |
+| `502` | `{"ok": false, "error": "failed", "say": "…"}` | The file could not be written |
+| `503` | `{"ok": false, "error": "not-enabled", "say": "…"}` | No `[actions.watch]`, or Nadi runs without a settings file |
+
+Both are written in the journal with who pressed. A service that is taken out while it is down ends its issue without
+a word: it is not "back".
 
 ## Logs (`GET /api/logs`)
 
@@ -1006,7 +1055,7 @@ What a moment holds, field by field. Anything the table does not name is as in `
 | `events` | The journal's newest 40 entries up to `at`, newest first |
 | `actions` | Every flag `false`, except `logs` as now: the past cannot be pressed, and its logs can be read with `until` |
 | `machine` | Both buttons with `offered: false` and `why_not: "rewound"`; `running` `false`; `last` `null`; `last_ts` `null` |
-| `discover` | `on` as now, `ts` `null`, `more` `0` |
+| `discover` | `on`, `file` and `buttons` as now, `ts` `null`, `more` `0` |
 | `rewind` | As now |
 
 With `kept: "vitals"`, only the history's vitals are there: `verdict` is

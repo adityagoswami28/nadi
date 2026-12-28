@@ -3,8 +3,9 @@
 //
 //   - Open: one link to a thing's own page, in a new tab. The note shows the address's host, says
 //     when the page will not answer (the thing is down) and when the page is open to the internet.
-//   - Services Nadi found by itself: their notes say so, show the lines to paste into the settings
-//     and a Copy button, and nothing else. sections.js draws their lamps.
+//   - Services Nadi found by itself: their notes say so and offer "Watch it", which adds one to the
+//     settings on the server, with the way back. Where that is off, or not for this visitor, the note
+//     has the lines to paste, a Copy button and where the file is. sections.js draws their lamps.
 //   - Containers: one row each, its note holds Restart behind a question.
 //
 // Every renderer here works only from the reading it is given (st), so Rewind can hand it a reading
@@ -13,11 +14,11 @@
 import { $, h, setText, changed } from "./dom.js";
 import { isNum, bytes, duration, ago, when } from "./format.js";
 import { icon, levelIcon } from "./icons.js";
-import { bindNote, noteTurn, rowId } from "./note.js";
-import { me, onActions, postAction, askWho, safeLink } from "./actions.js";
+import { bindNote, noteTurn, renameNote, rowId } from "./note.js";
+import { me, onActions, postAction, askWho, safeLink, watchState, watchService, forgetWatch } from "./actions.js";
 import { copyText } from "./dom.js";
 import { rebuild } from "./sections.js";
-import { past, on } from "./store.js";
+import { past, on, state } from "./store.js";
 
 const text = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
 const nowS = () => Date.now() / 1000;
@@ -25,6 +26,7 @@ const nowS = () => Date.now() / 1000;
 const timeOf = (st) => (st?.rewound === true && isNum(st.at) ? st.at + 30 : nowS());
 const minute = () => Math.floor(Date.now() / 60000);
 const sentence = (t) => { const s = String(t).trim(); return /[.!?]$/.test(s) ? s : s + "."; };
+const capital = (t) => t[0].toUpperCase() + t.slice(1);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const moreSign = () => h("span", { class: "more-sign", "aria-hidden": "true" }, icon("chevron"));
 
@@ -91,7 +93,8 @@ export function pasteLines(svc) {
   // named auto.something is offered as found-auto.something
   if (/^auto\./i.test(key)) key = "found-" + key;
   key = key.slice(0, 64);
-  const rows = [["key", key], ["label", text(svc.label) || key], ["scope", "user"], ["unit", text(svc.unit) || stem + ".service"]];
+  const rows = [["key", key], ["label", text(svc.label) || key], ["what", text(svc.what)], ["scope", "user"], ["unit", text(svc.unit) || stem + ".service"]]
+    .filter(([, v]) => v);
   return "[[services]]\n" + rows.map(([k, v]) => `${k.padEnd(5)} = ${tomlString(v)}`).join("\n");
 }
 
@@ -119,10 +122,71 @@ function pastePart(svc, api) {
     if (done) timer = setTimeout(() => { btn.dataset.face = "copy"; }, COPIED_MS);
     else getSelection()?.selectAllChildren(code);
   });
+  const file = text(state.discover?.file);
   return [
-    h("p", { class: "paste-say", text: "To watch it, with alerts and buttons, add these lines to the settings file, nadi.toml:" }),
+    h("p", { class: "paste-say" }, "To watch it, add these lines to the settings file on the server, ",
+      h("code", { class: "paste-file", text: file || "nadi.toml" }), ", under the last [[services]] block. Then restart Nadi."),
     code, h("div", { class: "svc-btns" }, btn), fail, said,
   ];
+}
+
+// ---- Watch it: one press puts it in the settings, one press takes it back
+
+const mayWatch = () => state.actions?.watch === true && me.can_act === true;
+const press = (svc, verb) => watchService(svc, verb, (from, to) => renameNote("row:service." + from, "row:service." + to));
+
+const busyLine = (words) => h("p", { class: "svc-busy" }, h("i", { class: "ask-dot", "aria-hidden": "true" }), h("span", { text: words }));
+const failLine = (words) => h("p", { class: "act-line", dataset: { kind: "fail" } },
+  h("span", { class: "act-line-icon", "aria-hidden": "true" }, icon("warn")), h("span", { text: words }));
+
+function watchButton(svc, verb, words, mark, api, { cls = "", quiet = false } = {}) {
+  const btn = h("button", { type: "button", class: "svc-btn" + cls, dataset: { act: "watch", ...(quiet ? { place: "quiet" } : {}) } }, icon(mark), h("span", { text: words }));
+  btn.addEventListener("click", () => { api.pin(); press(svc, verb); });
+  return btn;
+}
+
+/** What a press gives, in one line: "… You also get Start, Stop and Restart here." */
+function watchPromise() {
+  const words = (Array.isArray(state.discover?.buttons) ? state.discover.buttons : []).filter((w) => ["start", "stop", "restart"].includes(w))
+    .map((w) => w[0].toUpperCase() + w.slice(1));
+  const list = words.length > 1 ? words.slice(0, -1).join(", ") + " and " + words.at(-1) : words[0];
+  return "Nadi adds it to its settings and raises an alarm when it goes down." + (list ? ` You also get ${list} here.` : "");
+}
+
+/** The part of a found service's note that gets it watched. */
+function adoptPart(svc, api) {
+  const act = watchState(svc.unit);
+  if (act?.phase === "working") return [busyLine(act.verb === "add" ? "Adding it to the settings…" : "Taking it out of the settings…")];
+  if (svc.watch !== "add" || !mayWatch()) return pastePart(svc, api);
+  const failed = act?.phase === "failed";
+  return [
+    h("div", { class: "svc-btns" }, watchButton(svc, "add", failed ? "Try again" : "Watch it", "watch", api, { cls: " is-main" })),
+    ...(failed ? [failLine(act.say), ...pastePart(svc, api)] : [h("p", { class: "act-line", dataset: { kind: "plain" } }, h("span", { text: watchPromise() }))]),
+  ];
+}
+
+/** A watched service's extra part: Open, and for one that was added from the page the way back. */
+export function watchedExtra(svc, name, ok) {
+  const open = openOf(svc.open), act = watchState(svc.unit);
+  const back = svc.watch === "remove" && mayWatch();
+  if (!open && !back && !act) return null;
+  return {
+    sig: JSON.stringify(["watched", svc.key, open, ok, back, act]),
+    closed: () => forgetWatch(svc.unit),
+    build: (api) => {
+      const parts = openPart(open, name, !ok);
+      if (act?.phase === "working") return [...parts, busyLine(act.verb === "add" ? "Adding it to the settings…" : "Taking it out of the settings…")];
+      if (act?.phase === "done") {
+        parts.push(h("div", { class: "watch-done" },
+          h("p", { class: "watch-done-say" }, icon("good"), h("span", { text: "Added to the settings. Nadi watches it now." })),
+          back ? watchButton(svc, "remove", "Undo", "rewind", api) : null));
+        return parts;
+      }
+      if (act?.phase === "failed") parts.push(failLine(act.say));
+      if (back) parts.push(watchButton(svc, "remove", "Stop watching it", "close", api, { quiet: true }));
+      return parts;
+    },
+  };
 }
 
 const FOUND_WORD = { active: "Running", failed: "Failed", inactive: "Stopped", activating: "Starting", deactivating: "Stopping", reloading: "Reloading" };
@@ -136,8 +200,8 @@ export function foundLook(svc) {
 }
 
 /**
- * The note of a service Nadi found by itself: that it found it, what it does now, the lines to
- * paste with a Copy button, and Open. No buttons and no agent: it is not judged until it is named.
+ * The note of a service Nadi found by itself: that it found it, what it does now, "Watch it" (or the
+ * lines to paste), and Open. No other buttons and no agent: it is not judged until it is watched.
  */
 export function foundModel(svc, now = nowS()) {
   const name = text(svc.label) || text(svc.unit) || "This service";
@@ -150,17 +214,17 @@ export function foundModel(svc, now = nowS()) {
   const sameTime = isNum(svc.since) && isNum(svc.first_seen) && Math.abs(svc.since - svc.first_seen) < 120;
   const first = svc.new === true && isNum(svc.first_seen) && !sameTime ? `Nadi found this one by itself, ${when(svc.first_seen, now)}.` : "Nadi found this one by itself.";
   const open = openOf(svc.open);
-  const sig = JSON.stringify(["found", svc.key, svc.label, svc.unit, open, ok]);
+  const sig = JSON.stringify(["found", svc.key, svc.label, svc.what, svc.unit, open, ok, svc.watch, mayWatch(), watchState(svc.unit), state.discover?.file, state.discover?.buttons]);
   return {
     level: ok ? "ok" : "info",
     kicker: svc.new === true ? word + " · New" : word,
     title: name,
-    detail: [first, ...facts, ok ? null : "Nadi raises no alarm for it until it is named in the settings."].filter(Boolean).join(" "),
+    detail: [text(svc.what) ? sentence(capital(text(svc.what))) : null, first, ...facts, ok ? null : "Nadi raises no alarm for it until it is watched."].filter(Boolean).join(" "),
     since: isNum(svc.since) ? svc.since : null,
     next: null, selfHeals: null, issueKey: null, thread: null, more: null,
     // "See the logs", as a watched service's note has it (logs.js shows it only to who may read them)
     logs: { kind: "service", key: svc.key, name },
-    extra: { sig, build: (api) => [...openPart(open, name, !ok), ...pastePart(svc, api)] },
+    extra: { sig, closed: () => forgetWatch(svc.unit), build: (api) => [...openPart(open, name, !ok), ...adoptPart(svc, api)] },
   };
 }
 

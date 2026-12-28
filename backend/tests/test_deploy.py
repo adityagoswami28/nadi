@@ -510,13 +510,26 @@ class WholeRunTests(ShellCase):
     healthy one does. What is under test is how the run ends, with and without the https address."""
 
     SERVER = r"""
-ssh() { cat > /dev/null; }
+ssh() {                               # the settings file is put in place for real, in the made-up home folder
+  local command=""
+  for command in "$@"; do :; done     # the command is the last argument
+  case "$command" in
+    *"settings_file put"*)
+      if [ -n "${PRESSED:-}" ]; then cat "$PRESSED" > "$FAKE/home/nadi/nadi.toml"; fi      # a press at that very moment
+      ( cd "$FAKE/home" && PATH="$FAKE/bin" HOME="$FAKE/home" "$BASH" -c "$command" ) ;;
+    *) cat > /dev/null ;;
+  esac
+}
 rsync() { :; }
 on_server() {
   local script="$1"; shift
   case "$script" in
-    "$SERVE_SH"|"$ALERT_FILES_SH")
+    "$FETCH_SH") if [ -n "${NO_SSH:-}" ]; then return 255; fi ;;
+  esac
+  case "$script" in
+    "$SERVE_SH"|"$ALERT_FILES_SH"|"$FETCH_SH"|"$UNDO_SETTINGS_SH")
       printf '%s\n' "$script" | PATH="$FAKE/bin" HOME="$FAKE/home" "$BASH" -s -- "$@" ;;
+    *"--user restart"*) echo restarted >> "$FAKE/restarts" ;;
     *is-active*)  echo "${NADI_STATE:-active}" ;;
     *MainPID*)    echo 4242 ;;
     *api/health*) if [ "${NADI_STATE:-active}" = "active" ]; then echo '{"ok": true}'; else return 1; fi ;;
@@ -531,12 +544,16 @@ SKIP_TESTS=1
     FULL = BASE + 'check = "100.64.0.10"\nclosed = ["192.168.1.20"]\n'
 
     def setUp(self):
-        super().setUp()
+        ShellCase.setUp(self)
         here = os.path.join(self.fake, "here")
         os.makedirs(os.path.join(here, "backend", "nadi"))
         for name in ("web/index.html", "backend/nadi/__main__.py", "nadi.service"):
             with open(os.path.join(here, name), "w") as fh:
                 fh.write("\n")
+        for name in ("rm", "cmp"):
+            os.symlink(shutil.which(name), os.path.join(self.bin, name))
+        os.makedirs(os.path.join(self.home, "nadi"))
+        os.symlink(BACKEND, os.path.join(self.home, "nadi", "backend"))      # rsync is a stand-in: it is there already
 
     def test_a_deploy_without_the_https_key_ends_as_before(self):
         out = self.run_shell(self.SERVER + "cmd_deploy", self.FULL)
@@ -598,6 +615,156 @@ SKIP_TESTS=1
         self.assertIn("Not touched: the alert files", out)
         out = self.run_shell(self.SERVER + "cmd_undo", self.FULL, LISTENING=0)
         self.assertNotIn("Not touched", out)
+
+
+SERVICES = """
+[[services]]
+key   = "media-server"
+label = "Media server"      # films
+scope = "user"
+unit  = "media-server.service"
+"""
+PRESSED = """
+# Added from Nadi's page, 2026-01-02.
+[[services]]
+key     = "recipe-box"
+label   = "Recipe box"
+scope   = "user"
+unit    = "recipe-box.service"
+"""
+
+
+class SettingsOnTheServerTests(ShellCase):
+    """What a deploy does with settings that were changed on the server since the last one."""
+
+    SERVER = WholeRunTests.SERVER
+    MINE = WholeRunTests.FULL + SERVICES
+    setUp = WholeRunTests.setUp
+
+    def there(self, live=None, base=None):
+        for name, text in (("nadi.toml", live), ("nadi.toml.deployed", base)):
+            if text is not None:
+                with open(os.path.join(self.home, "nadi", name), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+
+    def on_server(self, name="nadi.toml"):
+        try:
+            with open(os.path.join(self.home, "nadi", name), encoding="utf-8") as fh:
+                return fh.read()
+        except FileNotFoundError:
+            return None
+
+    def here(self):
+        with open(os.path.join(self.tmp, "nadi.toml"), encoding="utf-8") as fh:
+            return fh.read()
+
+    def restarts(self):
+        return os.path.exists(os.path.join(self.fake, "restarts"))
+
+    def deploy(self, mine=None, command="cmd_deploy", **kw):
+        return self.run_shell(self.SERVER + command, self.MINE if mine is None else mine, **kw)
+
+    def stopped(self, mine, live):
+        """Nothing was sent, nothing was restarted, and neither file changed."""
+        self.assertEqual((self.here(), self.on_server(), self.restarts()), (mine, live, False))
+
+    def test_the_first_deploy_ever(self):
+        out = self.deploy()
+        self.assertIn("there are none yet", out)
+        self.assertEqual((self.on_server(), self.on_server("nadi.toml.deployed")), (self.MINE, self.MINE))
+        self.assertEqual(os.stat(os.path.join(self.home, "nadi", "nadi.toml")).st_mode & 0o777, 0o600)
+        self.assertTrue(self.restarts())
+
+    def test_nothing_changed_there(self):
+        self.there(self.MINE, self.MINE)
+        mine = self.MINE.replace("# films", "# films and shows")
+        out = self.deploy(mine)
+        self.assertIn("nothing in them that", out)
+        self.assertEqual((self.on_server(), self.here()), (mine, mine))
+
+    def test_a_service_added_from_the_page_survives_and_comes_home(self):
+        self.there(self.MINE + PRESSED, self.MINE)
+        mine = self.MINE.replace("# films", "# films and shows")
+        out = self.deploy(mine)
+        self.assertIn("service recipe-box (Recipe box) was added", out)
+        self.assertIn("commit it", out)
+        self.assertEqual((self.on_server(), self.here()), (mine + PRESSED, mine + PRESSED))
+        self.assertIn("nothing in them that", self.deploy(mine + PRESSED))            # and the next one is quiet
+
+    def test_the_first_deploy_with_this_script_keeps_it_too(self):
+        self.there(self.MINE + PRESSED)                     # no copy of what the last deploy sent
+        self.deploy()
+        self.assertEqual((self.on_server(), self.here()), (self.MINE + PRESSED, self.MINE + PRESSED))
+
+    def test_more_than_services_changed_there_stops_it(self):
+        live = self.MINE.replace('"homelab.example.ts.net"', '"homelab.example.ts.net", "den"')
+        self.there(live, self.MINE)
+        out = self.deploy(expect=1)
+        self.assertIn("server.hosts was changed", out)
+        self.assertIn('+hosts = ["homelab", "homelab.example.ts.net", "den"]', out)
+        self.assertIn("./deploy.sh pull", out)
+        self.stopped(self.MINE, live)
+        out = self.deploy(command="cmd_pull")
+        self.assertIn("Nothing was sent", out)
+        self.stopped(live, live)                            # pull: it is here now, and nothing went there
+        self.deploy(live)
+        self.assertEqual(self.on_server(), live)
+
+    def test_changed_on_both_sides_stops_it(self):
+        live, mine = self.MINE.replace("Media server", "Films"), self.MINE.replace("Media server", "Movies")
+        self.there(live, self.MINE)
+        out = self.deploy(mine, expect=1)
+        self.assertIn("services.media-server.label is different", out)
+        self.stopped(mine, live)
+        out = self.deploy(mine, "REPLACE=1\ncmd_deploy")
+        self.assertIn("nadi.toml.replaced", out)
+        self.assertEqual((self.on_server(), self.on_server("nadi.toml.replaced")), (mine, live))
+
+    def test_what_a_deploy_takes_off_is_said_and_kept(self):
+        """Taken out here on purpose, or an old checkout of the settings: nobody can tell from here."""
+        self.there(self.MINE + PRESSED, self.MINE + PRESSED)
+        out = self.deploy()
+        self.assertIn("this deploy takes it off", out)
+        self.assertIn("service recipe-box (Recipe box)", out)
+        self.assertEqual((self.on_server(), self.on_server("nadi.toml.replaced")), (self.MINE, self.MINE + PRESSED))
+
+    def test_a_press_while_it_runs_is_not_lost(self):
+        self.there(self.MINE, self.MINE)
+        pressed = self.write(self.MINE + PRESSED, "pressed.toml")
+        out = self.deploy(expect=1, PRESSED=pressed)
+        self.assertIn("Run the same command again", out)
+        self.stopped(self.MINE, self.MINE + PRESSED)
+        self.deploy()
+        self.assertEqual(self.on_server(), self.MINE + PRESSED)
+
+    def test_a_server_that_cannot_be_reached_is_not_one_without_settings(self):
+        self.there(self.MINE + PRESSED, self.MINE)
+        out = self.deploy(expect=1, NO_SSH=1)
+        self.assertIn("Could not read the settings file", out)
+        self.stopped(self.MINE, self.MINE + PRESSED)
+
+    def test_a_file_there_that_cannot_be_read(self):
+        os.makedirs(os.path.join(self.home, "nadi", "nadi.toml"))
+        self.assertIn("Could not read the settings file", self.deploy(expect=1))
+        self.assertFalse(self.restarts())
+
+    def test_no_copy_of_the_servers_file_is_left_on_this_computer(self):
+        self.there(self.MINE, self.MINE)
+        temp = os.path.join(self.tmp, "temp")
+        os.mkdir(temp)
+        self.deploy(TMPDIR=temp)
+        self.assertEqual(os.listdir(temp), [])
+
+    def test_undo(self):
+        self.there(self.MINE, self.MINE)
+        self.assertNotIn("stays", self.deploy(command="cmd_undo", LISTENING=0))
+        self.assertIsNone(self.on_server())
+        for base in (self.MINE, None):
+            shutil.rmtree(os.path.join(self.home, "nadi"))
+            os.makedirs(os.path.join(self.home, "nadi"))
+            self.there(self.MINE + PRESSED, base)
+            self.assertIn("nadi.toml stays", self.deploy(command="cmd_undo", LISTENING=0))
+            self.assertEqual(self.on_server(), self.MINE + PRESSED)
 
 
 class WhatTravelsTests(DeployCase):

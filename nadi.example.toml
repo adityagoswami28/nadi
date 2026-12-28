@@ -298,6 +298,13 @@ disk_days      = 14             # watch when the main disk is on course to fill 
 # [discover]
 # never = ["xdg-user-dirs.service"]                     # units that are never listed
 #
+# "Watch it" in the note of such a service, for the people in [actions] allow. One press adds
+# it above, in the file on the server, and one press takes it out again. The next deploy
+# brings it into this file.
+#
+# [actions.watch]
+# buttons = ["start", "stop", "restart"]                # what an added service may let you do
+#
 # An "Open" link for every page Tailscale Serve publishes on this server.
 #
 # [open]

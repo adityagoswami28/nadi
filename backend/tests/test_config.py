@@ -342,25 +342,25 @@ class WatchTests(FileCase):
 
     def test_the_actions_table(self):
         _settings, watch = self.load("")
-        self.assertEqual(watch["actions"], {"allow": [], "serve": False, "agent": None, "demos": None, "logs": None, "machine": None})         # no table: nothing can be pressed
-        self.assertEqual(config.load({})[1]["actions"], {"allow": [], "serve": False, "agent": None, "demos": None, "logs": None, "machine": None})
+        self.assertEqual(watch["actions"], {"allow": [], "serve": False, "agent": None, "demos": None, "logs": None, "machine": None, "watch": None})         # no table: nothing can be pressed
+        self.assertEqual(config.load({})[1]["actions"], {"allow": [], "serve": False, "agent": None, "demos": None, "logs": None, "machine": None, "watch": None})
         _settings, watch = self.load("[actions]\n")
-        self.assertEqual(watch["actions"], {"allow": [], "serve": False, "agent": None, "demos": None, "logs": None, "machine": None})
+        self.assertEqual(watch["actions"], {"allow": [], "serve": False, "agent": None, "demos": None, "logs": None, "machine": None, "watch": None})
         _settings, watch = self.load('[actions]\nallow = ["You@Example.com", "asha@github", "you@example.com"]\n')
-        self.assertEqual(watch["actions"], {"allow": ["you@example.com", "asha@github"], "serve": False, "agent": None, "demos": None, "logs": None, "machine": None})
+        self.assertEqual(watch["actions"], {"allow": ["you@example.com", "asha@github"], "serve": False, "agent": None, "demos": None, "logs": None, "machine": None, "watch": None})
         _settings, watch = self.load(
             '[actions]\nallow = ["you@example.com"]\n'
             '[actions.agent]\ncommand = "/home/you/.local/bin/t3"\nproject = "/home/you/projects/server-care"\n')
         self.assertEqual(watch["actions"], {"allow": ["you@example.com"], "serve": False, "agent": {
             "command": "/home/you/.local/bin/t3", "project": "/home/you/projects/server-care",
-            "per_hour": 6, "launcher": "auto"}, "demos": None, "logs": None, "machine": None})
+            "per_hour": 6, "launcher": "auto"}, "demos": None, "logs": None, "machine": None, "watch": None})
         for launcher in ("auto", "systemd-run", "direct"):
             _settings, watch = self.load(
                 '[actions.agent]\ncommand = "/usr/bin/t3"\nproject = "/srv/care"\nper_hour = 60\n'
                 'launcher = "%s"\n' % launcher)
             self.assertEqual(watch["actions"], {"allow": [], "serve": False, "agent": {
                 "command": "/usr/bin/t3", "project": "/srv/care", "per_hour": 60, "launcher": launcher},
-                "demos": None, "logs": None, "machine": None})
+                "demos": None, "logs": None, "machine": None, "watch": None})
         # Tailscale Serve in front: said in so many words, or its login header is not believed.
         for text, expected in (("serve = true", True), ("serve = false", False)):
             _settings, watch = self.load('[actions]\nallow = ["you@example.com"]\n%s\n' % text)

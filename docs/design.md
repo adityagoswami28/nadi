@@ -221,11 +221,16 @@ way one line with the working pulse stands where the buttons were. What came of 
 tint and the lamp behind it change. Only a try that failed adds a sentence.
 
 A model may also carry `extra: { sig, build(api), closed() }`, a part of the note that `web/js/running.js` builds: the
-Open link with the host of its address, the lines to paste for a service Nadi found by itself with Copy, and a
-container's Restart with its question. It is built again only when `sig` changes. Everything a person can press
+Open link with the host of its address, "Watch it" on a service Nadi found by itself (or the lines to paste, with
+Copy), and a container's Restart with its question. It is built again only when `sig` changes. Everything a person can press
 carries `data-act`, so Rewind can put it away while the page shows the past.
 
-The note's buttons stand by weight. The one thing to do (Start, Run now, a container's Restart) has a row of its
+"Watch it" is one press, because one press takes it back. The service then goes by another key, so its row is a new
+one: the open note moves over to it (`renameNote`), says "Nadi watches it now" and has "Undo" beside that. Once the note
+was closed, the way back is the quiet "Stop watching it". A try that failed keeps the button, says why, and
+shows the lines to paste under it. An open note may change sides only when it has grown further up than the page scrolls.
+
+The note's buttons stand by weight. The one thing to do (Start, Run now, Watch it, a container's Restart) has a row of its
 own; the quiet things, Open and "See the logs", share one row under it (a part marked `data-place="quiet"` goes
 there), with the host Open leads to and its plain words under them; "Ask an agent" comes last. While a Stop or
 Restart question is open, "Ask an agent" steps aside, so only one dark button shows. A note says each time once. A

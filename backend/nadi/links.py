@@ -519,6 +519,11 @@ class Links:
         else:
             self.state = {"ok": True, "ports": ports, "owners": dict(owners or {})}
 
+    def rename(self, old, new):
+        """A service goes by another key from now on: its link goes with it, without waiting for a look."""
+        state = self.state
+        self.state = dict(state, owners={port: new if key == old else key for port, key in state["owners"].items()})
+
     def for_service(self, entry):
         """`open` for one entry of `services` (watched, probe or found)."""
         key = entry.get("key")

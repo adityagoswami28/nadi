@@ -64,7 +64,6 @@ _TABLES = ("server", "services", "doors", "shares", "jobs", "folders", "ping", "
            "actions", "discover", "open", "containers", "rewind", "restart_window", "deploy")
 _SERVER_KEYS = ("name", "bind", "port", "hosts")
 _SERVICE_KEYS = ("key", "label", "what", "scope", "unit", "url", "expect", "buttons", "open")
-_BUTTONS = ("start", "stop", "restart")
 _DOOR_KEYS = ("key", "label", "what", "check", "port", "open")
 _SHARE_KEYS = ("key", "label", "what", "share", "host", "address", "user", "path", "port")
 _JOB_KEYS = ("key", "label", "what", "unit", "scope", "max_age_h", "run")
@@ -112,15 +111,16 @@ SMB_PORT = 445
 
 
 class Settings:
-    def __init__(self, bind, port, web, data, root, hosts, name=None, source=None):
+    def __init__(self, bind, port, web, data, root, hosts, name=None, source=None, file=None):
         self.bind = bind          # list of IP address strings
         self.port = port
         self.web = web            # folder with the frontend
-        self.data = data          # folder Nadi may write to (the only one)
+        self.data = data          # folder Nadi may write to (with [actions.watch], also the settings file)
         self.root = root          # prefix for /proc and /sys reads
         self.hosts = hosts        # set of allowed Host names (lower case)
         self.name = name          # display name for the server; None = the machine's hostname
         self.source = source      # one line for the log: where the settings came from
+        self.file = file          # the settings file's full path; None = there is none
 
     @classmethod
     def from_env(cls, env=None, server=None):
@@ -238,6 +238,7 @@ def load(env=None):
         settings = Settings.from_env(env, found["server"])
         watch = found["watch"]
         settings.source = "the settings file %s" % path
+        settings.file = path
     return settings, watch
 
 
@@ -262,12 +263,20 @@ def read_file(path):
         raise ConfigError("reading %s needs Python 3.11 or newer" % path)
     try:
         with open(path, "rb") as fh:
-            raw = tomllib.load(fh)
+            data = fh.read()
     except FileNotFoundError:
         return None
     except OSError as exc:
         raise ConfigError("the settings file %s can't be read (%s)" % (path, exc.strerror or exc))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+    return check_bytes(data, path)
+
+
+def check_bytes(data, path):
+    """The same checks for a file that is not in its place yet (settings_file.py): `data` is its
+    whole content, `path` only the name the messages use."""
+    try:
+        raw = tomllib.loads(data.decode("utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, RecursionError) as exc:
         raise ConfigError("the settings file %s is not valid TOML: %s" % (path, exc))
     try:
         _known_keys(raw, _TABLES, "the file", "table")
@@ -369,12 +378,7 @@ def _unit(item, where, hint=""):
 
 def _check_buttons(item, where):
     """`buttons` of one `[[services]]` entry: what a person may do to it from the page."""
-    buttons = item["buttons"]
-    if (not isinstance(buttons, list) or any(not isinstance(b, str) or b not in _BUTTONS for b in buttons)
-            or len(set(buttons)) != len(buttons)):
-        raise ConfigError('%s: buttons must be a list of "start", "stop" and "restart"' % where)
-    if "stop" in buttons and "start" not in buttons:
-        raise ConfigError('%s: buttons with "stop" need "start" too, so that a stop can be undone' % where)
+    buttons = actions.check_buttons(item["buttons"], where + ":")
     if not buttons:
         return
     if item.get("scope") != "user":

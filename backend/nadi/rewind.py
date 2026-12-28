@@ -532,9 +532,9 @@ def _services(live, kept):
     known = _by(live, "key")
     shape = dict.fromkeys(next(iter(known.values()), None) or
                           ("key", "label", "what", "scope", "unit", "state", "ok", "since", "mem", "auto_restart",
-                           "restarts", "stopped_by", "can", "found", "first_seen", "new", "open", "logs"))
+                           "restarts", "stopped_by", "can", "found", "first_seen", "new", "open", "logs", "watch"))
     nulls = {"since": None, "auto_restart": None, "restarts": None, "stopped_by": None, "first_seen": None,
-             "new": False, "can": [], "open": None}
+             "new": False, "can": [], "open": None, "watch": None}
     out = []
     for item in _dicts(kept):
         base = known.get(item.get("key"))

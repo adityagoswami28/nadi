@@ -151,10 +151,51 @@ class RulesTests(unittest.TestCase):
                                      unit("plain.service", Description=""),
                                      unit("odd.service", Description="Two\u2014parts\x07 here"))), NOW)
         labels = {i["unit"]: i["label"] for i in d.items}
-        self.assertEqual(len(labels["long.service"]), 60)
+        self.assertLessEqual(len(labels["long.service"]), 60)
+        self.assertTrue(labels["long.service"].endswith(" long\u2026"))          # never cut inside a word
         self.assertNotIn("  ", labels["long.service"])
         self.assertEqual(labels["plain.service"], "plain.service")
         self.assertEqual(labels["odd.service"], "Two-parts here")
+
+
+class WordsTests(unittest.TestCase):
+    """`words`: a unit's description as a label for a lamp, and what it does."""
+
+    def both(self, description):
+        return discover.words(description, "queue.service")
+
+    def test_a_short_one_is_the_label_as_it_is(self):
+        self.assertEqual(self.both("Recipe box: soups first"), ("Recipe box: soups first", ""))
+        self.assertEqual(self.both("x" * 60), ("x" * 60, ""))
+        self.assertEqual(self.both(""), ("queue.service", ""))
+
+    def test_a_long_one_falls_into_its_name_and_what_it_does(self):
+        rest = "big prints wait their turn here so that the small ones stay quick"
+        for text in ("Print queue: " + rest, "Print queue - " + rest, "Print queue \u2014 " + rest, "Print queue; " + rest,
+                     "Print queue. " + rest, "Print queue (" + rest + ")"):
+            self.assertEqual(self.both(text), ("Print queue", "B" + rest[1:]), text)
+        rest = "iOS and Android prints wait their turn here, so that small ones stay quick"
+        self.assertEqual(self.both("Print queue: " + rest)[1], rest)
+
+    def test_one_without_such_a_place_is_cut_between_words(self):
+        text = "Keeps the big prints waiting so that the small ones stay quick, all day long"
+        label, what = self.both(text)
+        self.assertEqual((label, what), ("Keeps the big prints waiting so that the small ones stay\u2026", text))
+        self.assertLessEqual(len(label), 60)
+
+    def test_what_has_an_end_too(self):
+        label, what = self.both("Print queue: " + "slow and steady " * 40)
+        self.assertEqual(label, "Print queue")
+        self.assertLessEqual(len(what), 160)
+        self.assertRegex(what, r"(Slow|slow|and|steady)\u2026$")
+
+    def test_one_endless_word_is_cut_where_it_must_be(self):
+        label, what = self.both("x" * 400)
+        self.assertEqual((len(label), len(what), label[-1]), (60, 160, "\u2026"))
+
+    def test_a_colon_inside_a_word_or_an_address_is_no_end(self):
+        label, _what = self.both("Serves http://127.0.0.1:8080/index for all the small screens in the house")
+        self.assertTrue(label.startswith("Serves http://127.0.0.1:8080/index for"))
 
 
 class KeyTests(unittest.TestCase):
@@ -448,7 +489,7 @@ class AppTests(unittest.TestCase):
         app._task_services()
         app._task_open()
         snap = app.snapshot()
-        self.assertEqual(snap["discover"], {"on": False, "ts": None, "more": 0})
+        self.assertEqual(snap["discover"], {"on": False, "ts": None, "more": 0, "file": None, "buttons": []})
         self.assertEqual([s["found"] for s in snap["services"]], [False])
         self.assertEqual(asked, [])
 

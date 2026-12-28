@@ -32,6 +32,7 @@ new tables; every other scenario has it on:
                 container's, and one page that Funnel opens to the whole internet
     found       two services Nadi found by itself: "Recipe box" (new) and "Music tagger" (seen on the first
                 look, so not new; in trouble it has failed, which is no issue)
+                "Watch it" (1.7) really moves one to the watched services here, and "Undo" moves it back
     logs        GET /api/logs works for every unit: made-up lines, one every few seconds, so following with
                 the cursor brings new ones. Firewall has written nothing (state "empty"); in trouble Photo
                 library's log ends in its crash, and Auto updates answers "no-access"
@@ -82,6 +83,8 @@ Dev-only endpoints (not part of the API contract):
     GET /dev/containers?mode=ok     Restart on a container: ok, slow, fail (502), off (no [containers] at all).
                                     &file=ok|stale|missing|unreadable|docker-down: what the root helper's file says
     GET /dev/discover?mode=on       on | off: [discover]
+    GET /dev/watch?mode=ok          "Watch it" on a found service: ok, slow (4 seconds), fail (409: the settings file
+                                    has a mistake in it), off (no [actions.watch]: the card has the lines to copy)
     GET /dev/open?mode=on           on | off: [open] (the links from the settings stay)
     GET /dev/rewind?mode=on         on     = 7 days of moments, with 3 hours about 3 days ago when Rewind
                                              was switched off (only the vitals: kept "vitals", an "unkept" gap)
@@ -152,7 +155,7 @@ MIME = {
     ".txt": "text/plain; charset=utf-8",
 }
 
-VERSION = "1.6.0-mock"
+VERSION = "1.7.0-mock"
 STARTED = time.time()
 BOOT_TS = math.floor(STARTED - 329383)          # "awake 3 d 19 h"
 UPTIME_GAP_S = 40 * 60                           # it was off for 40 minutes before that boot
@@ -203,13 +206,15 @@ class Dev:
         self.containers_file = "ok"     # what the root helper's file says
         self.container_changes = {}     # container name -> when it was restarted here
         self.discover_mode = "on"       # [discover]
+        self.watch_mode = "ok"          # what "Watch it" does ("off": no [actions.watch])
+        self.watched = {}               # stem of a found unit -> when it was put into the settings here
         self.open_mode = "on"           # [open] serve
         self.rewind_mode = "on"         # [rewind]; "young": it was switched on 50 minutes ago
         self.rewind_young = time.time() - 50 * 60
 
     def forget_presses(self) -> None:
         """What was pressed in 1.5's buttons, forgotten (a new scenario, or /dev/reset)."""
-        self.job_runs, self.container_changes = {}, {}
+        self.job_runs, self.container_changes, self.watched = {}, {}, {}
         self.upgrade = self.restart = None
 
     def set(self, *, scenario: str | None = None, stream_mode: str | None = None) -> None:
@@ -1018,7 +1023,7 @@ def snapshot(now: float | None = None) -> dict:
     snap["actions"]["demos"] = _demos_on(scenario)
     snap["actions"]["services"] = DEV.agent_mode != "off" and scenario not in ("sparse", "bare")
     snap["demos"] = _demos(now, scenario)
-    snap["services"] += _watched_demos(snap["demos"])
+    snap["services"] += _watched_demos(snap["demos"]) + _found_watched(now, scenario)
     # 1.5
     snap["services"] = [_service_extras(svc, scenario) for svc in snap["services"]]
     found = _found(now, scenario)
@@ -1026,7 +1031,8 @@ def snapshot(now: float | None = None) -> dict:
                          for svc in found[:FOUND_MAX]]
     snap["discover"] = {"on": _discover_on(scenario),
                         "ts": round(now - (now - STARTED) % 300, 1) if _discover_on(scenario) else None,
-                        "more": max(0, len(found) - FOUND_MAX)}
+                        "more": max(0, len(found) - FOUND_MAX), "file": "~/nadi/nadi.toml",
+                        "buttons": list(WATCH_BUTTONS) if _watch_on(scenario) else []}
     snap["containers"] = _containers(now, scenario)
     snap["machine"] = _machine(now, scenario)
     snap["updates"] = _pending_after_upgrade(now, snap["updates"])
@@ -1039,6 +1045,7 @@ def snapshot(now: float | None = None) -> dict:
         "jobs": _jobs_on(scenario),
         "containers": _container_restart_on(scenario),
         "machine": _machine_on(scenario),
+        "watch": _watch_on(scenario),
     })
 
     if sparse:
@@ -1117,6 +1124,8 @@ LOG_MODES = ("ok", "slow", "forbidden", "off")
 JOB_MODES = ("ok", "slow", "fail", "off")
 MACHINE_MODES = ("ok", "slow", "fail", "off")
 CONTAINER_MODES = ("ok", "slow", "fail", "off")
+WATCH_MODES = ("ok", "slow", "fail", "off")
+WATCH_BUTTONS = ("start", "stop", "restart")        # [actions.watch] buttons
 CONTAINER_FILES = ("ok", "stale", "missing", "unreadable", "docker-down")
 REWIND_MODES = ("on", "off", "young", "fresh", "broken")
 ON_OFF = ("on", "off")
@@ -1139,6 +1148,10 @@ def _rich(scenario: str) -> bool:
 
 def _discover_on(scenario: str) -> bool:
     return _rich(scenario) and DEV.discover_mode == "on"
+
+
+def _watch_on(scenario: str) -> bool:
+    return _discover_on(scenario) and DEV.agent_mode != "off" and DEV.watch_mode != "off"
 
 
 def _serve_on(scenario: str) -> bool:
@@ -1200,13 +1213,35 @@ def _open(key: str, scenario: str):
 # Services Nadi found by itself (API.md "Services Nadi found by itself"). first_seen is fixed from when the
 # mock started, so "new" does not flicker. music-tagger was there on the first look: never new.
 def _found(now: float, scenario: str) -> list[dict]:
+    return [dict(svc, watch="add" if _watch_on(scenario) else None) for svc in _found_all(now, scenario)
+            if svc["key"].removeprefix("auto.") not in DEV.watched]
+
+
+def _found_watched(now: float, scenario: str) -> list[dict]:
+    """The found ones that "Watch it" put into the settings here: watched like any other."""
+    out = []
+    for svc in _found_all(now, scenario):
+        stem = svc["key"].removeprefix("auto.")
+        if stem in DEV.watched:
+            change = DEV.service_changes.get(stem)
+            if change:
+                runs = change["state"] == "active"
+                svc = dict(svc, state=change["state"], ok=runs, since=change["ts"], mem=41943040 if runs else None, restarts=0,
+                           stopped_by=None if runs else "Asha")
+            out.append(dict(svc, key=stem, found=False, first_seen=None, new=False,
+                            can=["restart", "stop"] if svc["state"] == "active" else ["start"],
+                            watch="remove" if _watch_on(scenario) else None))
+    return out
+
+
+def _found_all(now: float, scenario: str) -> list[dict]:
     if not _discover_on(scenario):
         return []
     trouble = scenario == "trouble"
 
-    def found(stem, label, first_seen, since, mem, state="active", restarts=0, first_look=False):
+    def found(stem, label, first_seen, since, mem, state="active", restarts=0, first_look=False, what=""):
         runs = state == "active"
-        return {"key": "auto." + stem, "label": label, "what": "", "scope": "user", "unit": stem + ".service",
+        return {"key": "auto." + stem, "label": label, "what": what, "scope": "user", "unit": stem + ".service",
                 "state": state, "ok": runs, "since": round(since, 1), "mem": mem if runs else None,
                 "auto_restart": True, "restarts": restarts, "stopped_by": None, "can": [],
                 "found": True, "first_seen": round(first_seen, 1),
@@ -1215,9 +1250,10 @@ def _found(now: float, scenario: str) -> list[dict]:
     out = [
         found("recipe-box", "Recipe box", STARTED - 86400 * 1.6, STARTED - 86400 * 1.6, 88000000),
         # in "trouble" it crashed three hours ago: its lamp says so, and nothing else does
-        found("music-tagger", "Music tagger: tidies the tags of new albums", STARTED - 86400 * 30,
+        found("music-tagger", "Music tagger", STARTED - 86400 * 30,
               STARTED - 3 * 3600 if trouble else BOOT_TS + 61, 41943040,
-              state="failed" if trouble else "active", restarts=3 if trouble else 0, first_look=True),
+              state="failed" if trouble else "active", restarts=3 if trouble else 0, first_look=True,
+              what="Tidies the tags of new albums and fetches the covers they lack"),
     ]
     return sorted(out, key=lambda svc: svc["label"].lower())
 
@@ -1229,6 +1265,7 @@ def _service_extras(svc: dict, scenario: str) -> dict:
     out.setdefault("found", False)
     out.setdefault("first_seen", None)
     out.setdefault("new", False)
+    out.setdefault("watch", None)
     out["open"] = _open(svc["key"], scenario)
     out["logs"] = _logs_on(scenario) and out["scope"] != "probe"
     return out
@@ -1882,6 +1919,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._act_machine()
         if path == "/api/act/container" and not PROXY:
             return self._act_container()
+        if path == "/api/act/watch" and not PROXY:
+            return self._act_watch()
         if path != "/api/act/agent" or DEV.agent_mode == "off" or PROXY:
             return self._send(405, b"Method Not Allowed\n", "text/plain; charset=utf-8", {"Allow": "GET, HEAD"})
         try:
@@ -1936,9 +1975,9 @@ class Handler(BaseHTTPRequestHandler):
         def find():
             return next((s for s in snapshot()["services"] if s["key"] == key), None)
         svc = find()
-        if svc is None or key not in SERVICE_BUTTONS:
+        if svc is None or key not in SERVICE_BUTTONS and key not in DEV.watched:
             return self._json({"ok": False, "error": "no-such-service", "say": "Nadi does not watch a service of that name."}, 404)
-        if verb not in SERVICE_BUTTONS[key]:
+        if verb not in SERVICE_BUTTONS.get(key, WATCH_BUTTONS):
             return self._json({"ok": False, "error": "not-offered", "say": "That button is not switched on for this service."}, 409)
         with DEV.demo_lock:
             time.sleep(4.0 if DEV.demos_mode == "slow" else 1.4)
@@ -2043,6 +2082,41 @@ class Handler(BaseHTTPRequestHandler):
             DEV.version += 1
             DEV.cond.notify_all()
         return now
+
+    def _act_watch(self):
+        """POST /api/act/watch: put a found service into the settings, or take it out. /dev/watch?mode= sets how it goes."""
+        body, sent = self._press(("service", "do"))
+        if sent:
+            return sent
+        key, verb = body["service"], body["do"]
+        if verb not in ("add", "remove"):
+            return self._json({"ok": False, "error": "bad-request", "say": "Nadi could not read that request."}, 400)
+        if not _watch_on(DEV.scenario):
+            return self._json({"ok": False, "error": "not-enabled", "say": "This Nadi can't add services from the page. "
+                               "It is switched on in the settings file."}, 503)
+        with DEV.demo_lock:
+            svc = next((s for s in snapshot()["services"] if s["key"] == key), None)
+            stem = key.removeprefix("auto.")
+            existing = verb == "add" and stem in DEV.watched
+            if not existing and (svc is None or svc["watch"] != verb):
+                return self._json({"ok": False, "error": "no-such-service",
+                                   "say": "Nadi does not list that service any more."}, 404)
+            time.sleep(4.0 if DEV.watch_mode == "slow" else 0.9)
+            if DEV.watch_mode == "fail":
+                return self._json({"ok": False, "error": "bad-settings",
+                                   "say": "The settings file has a mistake in it, so Nadi did not touch it. "
+                                          "Nadi's log on the server says what."}, 409)
+            label = next(s["label"] for s in _found_all(time.time(), DEV.scenario) if s["key"] == "auto." + stem)
+            if verb == "add" and not existing:
+                DEV.watched[stem] = time.time()
+                self._journal("%s is watched now" % label, "Asha asked Nadi to watch it. It is in the settings file.")
+            elif verb == "remove":
+                DEV.watched.pop(stem, None)
+                self._journal("%s is not watched any more" % label, "Asha took it back out of the settings file.")
+        now_key = stem if verb == "add" else "auto." + stem
+        return self._json({"ok": True, "existing": existing,
+                           "service": next((s for s in snapshot()["services"] if s["key"] == now_key), None),
+                           "say": ("Nadi watches %s now." if verb == "add" else "Nadi does not watch %s any more.") % label})
 
     def _act_job(self):
         """POST /api/act/job: Run now. /dev/jobs?mode= sets how it goes."""
@@ -2235,7 +2309,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/dev/reset":
             DEV.threads, DEV.agent_events = {}, []
             DEV.demos_mode, DEV.demo_changes, DEV.service_changes = "ok", {}, {}
-            DEV.logs_mode = DEV.jobs_mode = DEV.machine_mode = DEV.containers_mode = DEV.containers_file = "ok"
+            DEV.logs_mode = DEV.jobs_mode = DEV.watch_mode = DEV.machine_mode = DEV.containers_mode = DEV.containers_file = "ok"
             DEV.discover_mode = DEV.open_mode = DEV.rewind_mode = "on"
             DEV.restart_why, DEV.window_state = None, "as"
             DEV.forget_presses()
@@ -2244,7 +2318,8 @@ class Handler(BaseHTTPRequestHandler):
         switches = {"/dev/logs": ("logs_mode", LOG_MODES), "/dev/jobs": ("jobs_mode", JOB_MODES),
                     "/dev/machine": ("machine_mode", MACHINE_MODES),
                     "/dev/containers": ("containers_mode", CONTAINER_MODES),
-                    "/dev/discover": ("discover_mode", ON_OFF), "/dev/open": ("open_mode", ON_OFF),
+                    "/dev/discover": ("discover_mode", ON_OFF), "/dev/watch": ("watch_mode", WATCH_MODES),
+                    "/dev/open": ("open_mode", ON_OFF),
                     "/dev/rewind": ("rewind_mode", REWIND_MODES)}
         if path in switches:
             attr, modes = switches[path]
@@ -2291,7 +2366,7 @@ class Handler(BaseHTTPRequestHandler):
                                "logs_mode": DEV.logs_mode, "jobs_mode": DEV.jobs_mode,
                                "machine_mode": DEV.machine_mode, "restart_why": DEV.restart_why,
                                "containers_mode": DEV.containers_mode, "containers_file": DEV.containers_file,
-                               "discover_mode": DEV.discover_mode, "open_mode": DEV.open_mode,
+                               "discover_mode": DEV.discover_mode, "watch_mode": DEV.watch_mode, "open_mode": DEV.open_mode,
                                "rewind_mode": DEV.rewind_mode, "window_state": DEV.window_state,
                                "scenarios": SCENARIOS, "stream_modes": STREAM_MODES, "agent_modes": AGENT_MODES})
         if path == "/sw.js":

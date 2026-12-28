@@ -76,6 +76,12 @@
 button.paste-copy { display: inline-grid; }
 .paste-copy[data-face="copy"] > [data-for="copy"], .paste-copy[data-face="copied"] > [data-for="copied"] { opacity: 1; transform: none; }
 .paste-copy .ico { font-size: 17px; }
+.paste-file { font: 500 13px/1.45 var(--font-mono); overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+
+/* Watch it came back: what happened on the left, the way back on the right */
+.watch-done { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 8px 8px 12px; border-radius: var(--r-small); background: var(--wash); }
+.watch-done-say { display: flex; flex: 1 1 150px; gap: 8px; font-size: 14px; line-height: 1.4; text-wrap: pretty; }
+.watch-done-say .ico { flex: none; margin-top: 1px; font-size: 18px; color: var(--ok); }
 
 /* ------------------------------------------------------------------ the shelf, by the width of its stack */
 /* from a tablet up a stack is a container (rooms.css). Four lamps a row where it is 360 px or more

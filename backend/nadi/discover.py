@@ -27,6 +27,10 @@ is no record (the first look ever, or the history file was lost), everything tha
 marked as seen and old: nothing is "new" on the first look. After that a unit Nadi had not seen
 before is new for 7 days.
 
+A unit's name on the page (`words`). Its description, when that is short enough for a lamp. A longer one
+is often "Name: what it does", so it is cut there, and the second half becomes `what`. Only one with no
+such place is cut between two words, with "…", and `what` has it whole.
+
 A failing or hanging systemctl keeps the last list for 3 looks, then the list is empty.
 
 Failed units of the user's own. A unit Nadi found and that failed before Nadi ever listed it (it
@@ -36,7 +40,8 @@ folders (`own_file`), unless the settings name it: such a unit is one of the use
 experiments, and a crash of it raises nothing (app.py `_judged`).
 
 Text from a unit (its name, its description) is someone else's. The description is tidied (one
-line, nothing unseen, 60 characters) and only shown. The unit's name is passed to systemctl as
+line, nothing unseen) and only shown, or written into the settings file as a quoted string when
+someone presses "Watch it" (watching.py). The unit's name is passed to systemctl as
 one argument after `--`, never through a shell, and only if it looks like a unit name.
 """
 
@@ -52,7 +57,8 @@ from .util import log_once, safe
 LOOK_S = 300                    # how often the app's task looks
 MAX_LISTED = 24
 NEW_S = 7 * 86400               # a found service is "new" this long after Nadi first saw it
-LABEL_MAX = 60
+LABEL_MAX = 60                  # a description up to this long is the label as it is
+WHAT_MAX = 160                  # the longest `what`
 KEY_MAX = 64
 KEEP_LOOKS = 3                  # failed looks in a row before the list is emptied
 STATE_KEY = "discover"          # the store's state table: {"v": 1, "seen": {unit: {"first", "last", "old"}}}
@@ -67,6 +73,8 @@ LOOK_PROPS = ("Id,LoadState,ActiveState,UnitFileState,FragmentPath,Type,Triggere
 # A unit name as systemd may give it: escapes (`\x2d`) and template instances (`name@x.service`)
 # included. No spaces, no control characters, never starting with "-".
 _UNIT_RE = re.compile(r"[A-Za-z0-9:_.@\\][A-Za-z0-9:_.@\\\-]{0,119}\.service")
+# Where a long description falls into a name and what it does: "Name: …", "Name - …", "Name (…)" …
+_NAME_ENDS = re.compile(r"(?::| -|;|\.)\s+|\s+(?=\()")
 _KEY_BAD = re.compile(r"[^A-Za-z0-9_.\-]")
 _ENABLED = ("enabled", "enabled-runtime")
 _RUNNING = ("active", "reloading", "activating", "deactivating")
@@ -82,6 +90,33 @@ def key_for(unit):
     """`auto.` and the unit's name without `.service`, tidied to the key rules, at most 64 characters."""
     stem = unit[:-len(".service")] if unit.endswith(".service") else unit
     return (PREFIX + _KEY_BAD.sub("-", stem))[:KEY_MAX]
+
+
+def _cut(text, limit):
+    """`text`, or as many whole words of it as fit in `limit` characters with a "…" after them."""
+    if len(text) <= limit:
+        return text
+    end = text[:limit].rfind(" ")       # one character more than fits: a word that ends right there is whole
+    kept = text[:end if end >= limit // 3 else limit - 1]       # one endless word is cut where it must be
+    return kept.rstrip(" ,;:.-(") + "\u2026"
+
+
+def words(description, unit):
+    """(label, what) of a found unit. `what` is "" when the label says all there is."""
+    text = demos.clean(description, 1024)
+    if len(text) <= LABEL_MAX:
+        return text or unit, ""
+    ends = _NAME_ENDS.search(text)
+    if ends and 2 <= ends.start() <= LABEL_MAX:
+        rest = text[ends.end():].strip()
+        if rest.startswith("(") and rest.endswith(")") and rest.count("(") == 1:
+            rest = rest[1:-1].strip()
+        if rest:
+            first = rest.split(" ", 1)[0]
+            if first.islower() and first.isalpha():         # a sentence of its own now; "iOS" stays as it is
+                rest = rest[0].upper() + rest[1:]
+            return text[:ends.start()], _cut(rest, WHAT_MAX)
+    return _cut(text, LABEL_MAX), _cut(text, WHAT_MAX)
 
 
 def assign_keys(units):
@@ -125,7 +160,8 @@ class Discover:
         the units Nadi itself runs in, and the real path of a folder."""
         self.on = settings is not None
         self.never = frozenset((settings or {}).get("never") or ())
-        self.named = frozenset(s["unit"] for s in watch.get("services") or () if s.get("scope") == "user")
+        self.named = frozenset()
+        self.name(watch.get("services") or ())
         self.store = store
         self.uid = os.getuid() if uid is None else uid
         self.home = home if home is not None else os.path.expanduser("~")
@@ -146,12 +182,17 @@ class Discover:
                 text = root.all_text("/proc/%d/cgroup" % os.getpid())
                 own_units = demos.services_of(text, self.uid)
         self.own = frozenset(own_units)
-        self.items = []                 # [{"unit", "key", "label", "first_seen", "new"}], at most 24
+        self.items = []                 # [{"unit", "key", "label", "what", "first_seen", "new"}], at most 24
         self.more = 0
         self.ts = None
         self.misses = 0
         self.seen = None                # loaded at the first look
         self.exists = os.path.lexists   # for the tests
+
+    def name(self, services):
+        """These are the `[[services]]` now ("Watch it" changed them): what they name is found no more."""
+        self.named = frozenset(s["unit"] for s in services if s.get("scope") == "user")
+        self.items = [item for item in getattr(self, "items", ()) if item["unit"] not in self.named]
 
     # ---- what the page and the services check get
 
@@ -168,7 +209,7 @@ class Discover:
     @staticmethod
     def entry(item, props, now=None):
         """One entry of the API's `services` list for a found unit, from the 30 second show."""
-        spec = {"key": item["key"], "label": item["label"], "what": "", "scope": "user", "unit": item["unit"]}
+        spec = {"key": item["key"], "label": item["label"], "what": item.get("what", ""), "scope": "user", "unit": item["unit"]}
         out = slow.service_from_props(spec, props)
         now = time.time() if now is None else now
         out.update({"found": True, "first_seen": item["first_seen"],
@@ -177,8 +218,9 @@ class Discover:
 
     # ---- the look
 
-    def look(self, now=None):
-        """Ask systemd once and work out the list. False when systemctl did not answer."""
+    def look(self, now=None, keep=()):
+        """Ask systemd once and work out the list. False when systemctl did not answer. `keep`: units
+        that count as listed before, so one of them that has failed is not lost (see `qualifies`)."""
         if not self.on:
             return False
         now = time.time() if now is None else now
@@ -192,7 +234,7 @@ class Discover:
                 self.items, self.more = [], 0
             return False
         self.misses = 0
-        self.apply(slow.parse_show(res[1]), now)
+        self.apply(slow.parse_show(res[1]), now, keep)
         return True
 
     def own_file(self, unit):
@@ -241,9 +283,9 @@ class Discover:
         folder = _folder_path(props.get("WorkingDirectory"), self.home)
         return not (folder and any(demos.inside(folder, root) for root in self.roots))
 
-    def apply(self, units, now):
+    def apply(self, units, now, keep=()):
         """Work out the list from one look's answer ({unit: properties})."""
-        kept = frozenset(self.units())
+        kept = frozenset(self.units()) | frozenset(keep)
         seen_units = sorted(u for u, p in units.items() if self.qualifies(u, p, kept))
         first_look = self._load()
         for unit in seen_units:
@@ -262,8 +304,8 @@ class Discover:
             if unit not in keys:
                 continue
             mark = self.seen[unit]
-            label = demos.clean(units[unit].get("Description"), LABEL_MAX) or unit
-            items.append({"unit": unit, "key": keys[unit], "label": label, "first_seen": mark["first"],
+            label, what = words(units[unit].get("Description"), unit)
+            items.append({"unit": unit, "key": keys[unit], "label": label, "what": what, "first_seen": mark["first"],
                           "new": not mark["old"] and now - mark["first"] < NEW_S})
         items.sort(key=lambda item: (item["label"].casefold(), item["unit"]))
         self.items = items[:MAX_LISTED]

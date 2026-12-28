@@ -517,7 +517,8 @@ function overLotus(x, y, w, hgt) {
  *   "open"  choose the side and the height (a preview: the page is never moved under a pointer);
  *   "move"  the same for a press: when no side has room for all of it, the page moves to make room;
  *   "fit"   keep the side, look at the height again (the window, or the note's own words, changed);
- *   "grow"  the same, and bring into sight what has just grown under the reader's eyes.
+ *   "grow"  the same, and bring into sight what has just grown under the reader's eyes (on the other
+ *           side when it could never be scrolled into sight on this one).
  */
 function place(mode) {
   if (!cur || !cur.el.isConnected) return;
@@ -554,6 +555,13 @@ function place(mode) {
     const below = bottom0 - (a.bottom + GAP), above = a.top - GAP - top0;
     // with its row still in sight above or below it
     const withRow = screen - GAP - Math.min(PEEK, a.height);
+
+    // Grown upwards, further than the page can still be scrolled: its first line and the close button
+    // would be out of reach for good. So this one time an open note may change its side.
+    if (mode === "grow" && cur.side === "top" && cur.roomy) {
+      const room = roomOf(cur.el);
+      if (Math.min(fullHeight(), withRow) - above > (room ? room.scrollTop : window.scrollY)) mode = "move";
+    }
 
     if (mode === "open" || mode === "move") {
       const full = fullHeight();
@@ -959,6 +967,9 @@ export function followNote(ms) {
   };
   requestAnimationFrame(step);
 }
+
+/** A row goes by another name from now on: the note that is open on it stays, on the row's new element. */
+export function renameNote(from, to) { if (cur && cur.key === from) cur.key = to; }
 
 /** Close the note if one is open. */
 export function closeNote() { close(); }

@@ -15,7 +15,7 @@ import os
 import threading
 import time
 
-from . import VERSION, actions, alerts, collect, config, containers, demos, discover, events, forecast, links, logs, machine, rewind, rules, slow, uptime, window
+from . import VERSION, actions, alerts, collect, config, containers, demos, discover, events, forecast, links, logs, machine, rewind, rules, slow, uptime, watching, window
 from .store import History, SERIES
 from .util import safe
 
@@ -173,6 +173,10 @@ class App:
         self.links = links.Links(watch, own_port=settings.port,
                                  siblings=lambda port: self.containers.siblings(port))
         self._services_lock = threading.Lock()      # one services check at a time (_task_services)
+        # "Watch it" on a found service ([actions.watch]): it writes the settings file.
+        self.watching = watching.Watching((watch.get("actions") or {}).get("watch"), getattr(settings, "file", None),
+                                          store, watch["services"], on_event=self.reload_events)
+        self._discover_lock = threading.Lock()      # one look for found services at a time (_task_discover)
         # Docker's containers, from the root helper's file (`[containers]`; off without it). Its
         # Restart shares the demos' lock: one press at a time, for every button.
         self.containers = containers.Containers(
@@ -231,6 +235,7 @@ class App:
         self._misses = {}          # what failed to refresh -> how many times in a row
         self._probe_seen = {}      # probe key -> (state, since)
         self._lan_fails = 0
+        self._let_go = set()       # issues of services that were taken off the list: they end without a word
         self._doubts = set()       # what gave one bad reading after a good one, and is being looked at again
         known = safe("saved", lambda: store.get("jobs"))
         self._job_known = known if isinstance(known, dict) else {}
@@ -380,7 +385,10 @@ class App:
                 safe("threads", lambda: self.agent.forget({i["key"] for i in issues}, self.rule_state.get("blind")))
         fresh = []
         if self.slow_ready.is_set() or mono - self.started_mono > 90:
-            quiet = self.rule_state.get("quiet")
+            # A service nobody watches any more is not "back": what showed for it just ends.
+            let_go = {key for key in list(self._let_go) if not any(i["key"] == key for i in issues)}
+            quiet = set(self.rule_state.get("quiet") or ()) | let_go
+            self._let_go -= let_go
             fresh = self.tracker.update(issues, now, self.rule_state.get("blind"), quiet)
             if quiet:
                 safe("alerts", lambda: self.alerter.forget(quiet))
@@ -484,7 +492,7 @@ class App:
                 "tailscale": slw["tailscale"] or {"state": None, "ip": None, "name": None, "peers": []},
             },
             "services": slw["services"],
-            "discover": self.discover.view(),
+            "discover": dict(self.discover.view(), **self.watching.view()),
             "doors": slw["doors"],
             "shares": slw["shares"],
             "jobs": slw["jobs"],
@@ -497,7 +505,7 @@ class App:
             "thresholds": self.marks,
             "actions": {"agent": self.agent.enabled, "demos": self.demos.enabled,
                         "services": bool(self.demos.buttons), "containers": self.containers.can_restart,
-                        "jobs": self.machine.jobs_on, "machine": self.machine.on},
+                        "jobs": self.machine.jobs_on, "machine": self.machine.on, "watch": self.watching.on},
             "demos": self.demos.view(),
             "containers": self.containers.view(),
             "rewind": self.rewind.state(),
@@ -650,6 +658,86 @@ class App:
             body["service"] = next((s for s in self.snapshot()["services"] if s["key"] == key), None)
         return status, body
 
+    def act_watch(self, key, do, who):
+        """A press on "Watch it", or its way back: (http_status, body), as in API.md "Watch it".
+        The services are looked at again before the answer goes out."""
+        if not self.watching.on:
+            return watching.refusal("not-enabled")
+        if not self.watching.acting.acquire(timeout=watching.WAIT_S):
+            return watching.refusal("busy")
+        try:
+            if do == "add":
+                status, body, new_key = self._watch_add(key, who)
+            else:
+                status, body, new_key = self._watch_remove(key, who)
+        finally:
+            self.watching.acting.release()
+        if status == 200:
+            body["service"] = next((s for s in self.snapshot()["services"] if s["key"] == new_key), None)
+        return status, body
+
+    def _watch_add(self, key, who):
+        item = next((i for i in list(self.discover.items) if i["key"] == key), None)
+        if item is None:
+            # Another device was first: its press and this one meant the same thing.
+            spec = next((s for s in self.watch["services"] if s["scope"] == "user"
+                         and discover.key_for(s["unit"]) == key), None)
+            if spec is None:
+                return watching.refusal("no-such-service") + (None,)
+            return 200, {"ok": True, "existing": True, "say": "%s is watched already." % spec["label"]}, spec["key"]
+        refused, done = self.watching.add(item, who, [s["key"] for s in self.watch["services"]])
+        if refused:
+            return refused + (None,)
+        spec = done["spec"]
+        # What runs now, and this one. The file may say more by now; that waits for a restart, as ever.
+        self.watch_services([s for s in self.watch["services"] if s["key"] != spec["key"]] + [spec],
+                            renamed=(key, spec["key"]))
+        return 200, {"ok": True, "existing": done["existing"], "say": "Nadi watches %s now." % spec["label"]}, spec["key"]
+
+    def _watch_remove(self, key, who):
+        spec = next((s for s in self.watch["services"] if s["key"] == key), None)
+        if spec is None:
+            return watching.refusal("no-such-service") + (None,)
+        refused, done = self.watching.remove(key, spec["label"], who)
+        if refused:
+            return refused + (None,)
+        self.watch_services([s for s in self.watch["services"] if s["key"] != key],
+                            renamed=(key, discover.key_for(done["unit"])), back=done["unit"])
+        found = next((i["key"] for i in list(self.discover.items) if i["unit"] == done["unit"]), None)
+        return 200, {"ok": True, "existing": False, "say": "Nadi does not watch %s any more." % spec["label"]}, found
+
+    def watch_services(self, services, renamed, back=None):
+        """The watched services are these from now on, without a restart. `renamed` is the old and the
+        new key of the one that changed; `back` its unit, when it is a found one again."""
+        old, new = renamed
+        with self._discover_lock:                   # no look may be half way with the old names
+            with self._services_lock:
+                before = next((s for s in self.slow["services"] if s["key"] == old), None)
+                self.watch["services"] = services   # a new list: whoever reads the old one keeps it whole
+                self.discover.name(services)
+                self.demos.watch_services(services)
+                self.links.rename(old, new)
+                self._doubts.discard("service." + old)
+                self._let_go.discard("service." + new)
+                if back:
+                    self._let_go.add("service." + old)
+                unit = back or next((s.get("unit") for s in services if s["key"] == new), None)
+                with self.lock:
+                    # Its last reading goes over to the new name, so no snapshot is without it.
+                    if before is not None:
+                        self.slow["services"] = [
+                            dict(s, key=new, found=bool(back), first_seen=None, new=False, can=[], watch=None)
+                            if s["key"] == old else s
+                            for s in self.slow["services"]]
+                    # As a failed unit it is counted under one name only.
+                    self.slow["failed_units"] = None if self.slow["failed_units"] is None else [
+                        u for u in self.slow["failed_units"] if u != unit]
+                    self.slow["failed_own"] = [u for u in self.slow["failed_own"] if u != unit]
+            if back:
+                safe("discover", lambda: self.discover.look(keep=(back,)))
+            self.procs.watched = self._traced()
+        safe("services", self._task_services)
+
     def act_container(self, name, do, who):
         """A press on a container's Restart: (http_status, body), as in API.md "Containers"."""
         return self.containers.act(name, do, who)
@@ -677,7 +765,7 @@ class App:
         out = []
         again = False
         for spec in specs:
-            was = before[spec["key"]]
+            was = before.get(spec["key"]) or slow.service_from_props(spec, None)
             if spec["scope"] == "probe":
                 ok = slow.probe(spec["url"], spec.get("expect"))
                 if self._doubt("service." + spec["key"], ok, was["ok"]):
@@ -694,8 +782,7 @@ class App:
                 out.append(_probe_view(spec, state, ok, seen[1]))
             elif props[spec["scope"]] is None:
                 # systemctl did not answer: keep what we knew, but not for long.
-                out.append(slow.service_from_props(spec, None) if gave_up[spec["scope"]]
-                           else before[spec["key"]])
+                out.append(slow.service_from_props(spec, None) if gave_up[spec["scope"]] else was)
             else:
                 found = props[spec["scope"]].get(spec["unit"])
                 entry = slow.service_from_props(spec, found)
@@ -721,8 +808,9 @@ class App:
         return RECHECK_S if again else None
 
     def _with_open(self, entries):
-        """The services with `open` filled in (links.py). Each entry is a fresh dict."""
-        return [dict(entry, open=safe("open", lambda e=entry: self.links.for_service(e))) for entry in entries]
+        """The services with `open` (links.py) and `watch` (watching.py) filled in. Each entry is a fresh dict."""
+        return [dict(entry, open=safe("open", lambda e=entry: self.links.for_service(e)),
+                     watch=self.watching.offers(entry)) for entry in entries]
 
     def _traced(self):
         """{(scope, unit): key} of every watched and found unit, to trace a process to its service."""
@@ -733,8 +821,9 @@ class App:
 
     def _task_discover(self):
         """Every 5 minutes: which services of the user's own nobody named (discover.py)."""
-        self.discover.look()
-        self.procs.watched = self._traced()      # programs in a found service are named by it too
+        with self._discover_lock:
+            self.discover.look()
+            self.procs.watched = self._traced()  # programs in a found service are named by it too
 
     def _task_open(self):
         """Every 5 minutes: what Tailscale Serve publishes, where a page answers, and whose page each

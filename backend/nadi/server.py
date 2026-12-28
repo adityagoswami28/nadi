@@ -1,4 +1,4 @@
-"""The HTTP side: the API, the event stream, the static frontend, and the three actions.
+"""The HTTP side: the API, the event stream, the static frontend, and the actions.
 
 Plain HTTP for use inside a private network (a Tailscale tailnet), with no login, so it
 is strict about what it does: a Host allowlist (against DNS rebinding), safe static file
@@ -6,10 +6,11 @@ lookup, and security headers on every response. No request value ever reaches a 
 a prompt, or a file path outside the web folder.
 
 Reading is all it does unless the settings file switches actions on. Then, and only
-then, it also answers three requests: `POST /api/act/agent`, which asks a coding agent to
-look into one issue (actions.py), `POST /api/act/demo`, which stops or starts one demo
-server, and `POST /api/act/service`, which starts, stops or restarts one watched service
-(both demos.py). All go through the same checks (see `_act` below). Every other
+then, it also answers a few more requests: `POST /api/act/agent`, which asks a coding agent
+to look into one issue (actions.py), `POST /api/act/demo`, which stops or starts one demo
+server, `POST /api/act/service`, which starts, stops or restarts one watched service (both
+demos.py), `POST /api/act/watch`, which adds a service Nadi found to the settings file
+(watching.py), and those of containers.py and machine.py. All go through the same checks (see `_act` below). Every other
 method, and every POST on a Nadi without actions, gets 405.
 """
 
@@ -73,6 +74,7 @@ LOGS_PATH = "/api/logs"
 CONTAINER_PATH = "/api/act/container"
 JOB_PATH = "/api/act/job"
 MACHINE_PATH = "/api/act/machine"
+WATCH_PATH = "/api/act/watch"
 ACT_BODY_MAX = 1024        # the longest body an action may have; a longer one is never read
 # The longest issue key: `container.` and a container's name (up to 128), or `unit.` and a
 # failed unit's name (systemd allows 255 characters). Only ever compared with the issues showing.
@@ -376,7 +378,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             self._send(403, b"Forbidden\n")
             return
-        if self.path not in (ACT_PATH, DEMO_PATH, SERVICE_PATH, CONTAINER_PATH, JOB_PATH, MACHINE_PATH):
+        if self.path not in (ACT_PATH, DEMO_PATH, SERVICE_PATH, CONTAINER_PATH, JOB_PATH, MACHINE_PATH, WATCH_PATH):
             self._not_allowed()
             return
 
@@ -404,6 +406,7 @@ class Handler(BaseHTTPRequestHandler):
                 CONTAINER_PATH: "This device may not restart a container.",
                 JOB_PATH: "This device may not start a job.",
                 MACHINE_PATH: "This device may not install updates or restart the server.",
+                WATCH_PATH: "This device may not change what Nadi watches.",
             }.get(self.path, "This device may not ask an agent."), length)
             return
 
@@ -425,6 +428,8 @@ class Handler(BaseHTTPRequestHandler):
             self._act_container(data, asker)
         elif self.path in (JOB_PATH, MACHINE_PATH):
             self._act_machine(data, asker)
+        elif self.path == WATCH_PATH:
+            self._act_watch(data, asker)
         else:
             self._act_agent(data, asker)
 
@@ -519,6 +524,24 @@ class Handler(BaseHTTPRequestHandler):
                 status, answer = self.server.app.act_machine("upgrade" if do == "upgrade" else "restart", asker)
         except Exception as exc:                       # noqa: BLE001 - a bug must not take the server down
             log_once("machine:%s" % type(exc).__name__, "a job or server button failed (%s: %s)"
+                     % (type(exc).__name__, exc))
+            status, answer = 502, {"ok": False, "error": "failed",
+                                   "say": "That did not work. Nadi's log on the server says why."}
+        self._json(app_dumps(answer), False, status)
+
+    def _act_watch(self, data, asker):
+        """The body of `POST /api/act/watch`: a service's key and "add" or "remove" (API.md "Watch it").
+        The key is only looked up in Nadi's own lists (App.act_watch). What goes into the settings file
+        is built from what Nadi found: nothing else in the request is looked at."""
+        key, do = data.get("service"), data.get("do")
+        if (not isinstance(key, str) or not 0 < len(key) <= ACT_SERVICE_MAX
+                or not isinstance(do, str) or do not in ("add", "remove")):
+            self._refuse(400, "bad-request", "Nadi could not read that request.")
+            return
+        try:
+            status, answer = self.server.app.act_watch(key, do, asker)
+        except Exception as exc:                       # noqa: BLE001 - a bug must not take the server down
+            log_once("watch:%s" % type(exc).__name__, "adding a service to the settings failed (%s: %s)"
                      % (type(exc).__name__, exc))
             status, answer = 502, {"ok": False, "error": "failed",
                                    "say": "That did not work. Nadi's log on the server says why."}

@@ -281,8 +281,8 @@ every target. Run them in `~/nadi/backend` with `NADI_CONFIG=~/nadi/nadi.toml`.
 ## `[actions]`
 
 Without this table Nadi only reads, and answers nothing but `GET` and `HEAD`. With it, the page can gain buttons:
-"Ask an agent" on things that have failed, a list of demo servers with a Stop button, the logs, and "Install updates"
-and "Restart the server", each set up by its own table below; the buttons of a watched service, named in its
+"Ask an agent" on things that have failed, a list of demo servers with a Stop button, the logs, "Watch it" on a service
+Nadi found by itself, and "Install updates" and "Restart the server", each set up by its own table below; the buttons of a watched service, named in its
 [`[[services]]`](#services) entry; "Run now", with `run` in a [`[[jobs]]`](#jobs) entry; and Restart on a container,
 with `restart` in [`[containers]`](#containers). A table that allows nobody and sets up no agent switches no button on: Nadi still
 answers nothing but `GET` and `HEAD`.
@@ -390,6 +390,22 @@ upgrade = true
 restart = true
 ```
 
+`[actions.watch]` puts "Watch it" in the note of a service Nadi found by itself (it needs [`[discover]`](#discover)).
+Leave it out and the note has the lines to copy instead. The table on its own switches it on.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `buttons` | list of `"start"`, `"stop"`, `"restart"` | `[]` | The `buttons` a service gets when it is added from the page. `"stop"` needs `"start"` too. |
+
+A press puts one `[[services]]` block after the last one in this file on the server, and changes nothing else in it.
+Nadi watches the service at once. "Undo", and later "Stop watching it", takes the block out again while nobody has edited it.
+The next `./deploy.sh` brings the block into the file on your computer.
+
+```toml
+[actions.watch]
+buttons = ["start", "stop", "restart"]
+```
+
 ## `[discover]`
 
 What is running also lists the services of your own user that the settings do not name, marked "New" for a
@@ -404,8 +420,9 @@ Nadi looks every 5 minutes. It lists a unit of your own user (`systemctl --user`
 starts it, and it is not already in `[[services]]`, in `never`, or in the demo list. At most 24 are listed.
 
 A service found this way shows its lamp and its note, and nothing more: no buttons, no place in the verdict, no
-alert. A quick experiment should never wake you. To give it buttons and alerts, name its unit in `[[services]]`;
-the note shows the lines to paste. Its key on the page starts with `auto.`, which is why a key in the settings may
+alert. A quick experiment should never wake you. To give it buttons and alerts, press "Watch it" in its note (with
+[`[actions.watch]`](#actions)), or name its unit in `[[services]]` by hand: the note shows the lines and says where
+the file is. Its key on the page starts with `auto.`, which is why a key in the settings may
 not.
 
 ```toml

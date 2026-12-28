@@ -5,6 +5,8 @@
 #
 #   ./deploy.sh                    deploy (same as "deploy")
 #   ./deploy.sh deploy --skip-tests
+#   ./deploy.sh pull               bring settings changed on the server into your settings file
+#   ./deploy.sh deploy --replace-settings    drop what was changed there (a copy stays on the server)
 #   ./deploy.sh status             is it running, how much it uses, who can reach it
 #   ./deploy.sh logs               its last 80 log lines
 #   ./deploy.sh undo               remove it from the server (keeps its history)
@@ -22,7 +24,7 @@
 # Needs on this computer: bash, ssh, rsync, curl, and python3 version 3.11 or newer.
 # Needs on the server: systemd, python3 version 3.11 or newer, curl, and ss (iproute2).
 #
-# Four decisions worth knowing:
+# Five decisions worth knowing:
 #
 # * Why a systemd USER service. It runs as your own user, not root, so the worst a bug
 #   can do is what that user can do, and nadi.service caps even that (memory, CPU,
@@ -45,6 +47,14 @@
 #   Tailscale Serve gives Nadi. Serve is switched on with one sudo command on the server,
 #   once, and it stays on across restarts. This script never uses sudo, so it only looks:
 #   when Serve is missing it prints that command and leaves the step to you.
+#
+# * Why a deploy reads the settings on the server first. They can change there: "Watch it"
+#   on the page adds a service, and so can you, in an editor. Each deploy leaves a copy of
+#   what it sent beside them (nadi.toml.deployed), so the next one can tell your changes
+#   from the server's. A service that was added, changed or taken out there is brought into
+#   your settings file, and the result is sent. Any other change there stops the deploy and
+#   is shown to you: who may press buttons, or where Nadi listens, is for you to decide and
+#   not for whoever could write to the server.
 #
 # Works with the old bash 3.2 that macOS ships. Does not need zsh.
 
@@ -76,6 +86,10 @@ SSH_OPTS=(-o ConnectTimeout=10)
 FAILED=0                              # how many checks failed
 HTTPS_FAILED=0                        # how many of those were about the https address
 EXPOSED=0
+REPLACE=0                             # 1 with --replace-settings: what was changed on the server is dropped
+TAKE_ALL=0                            # 1 for `pull`: take every change from the server, not only its services
+SERVER_SHA="none"                     # the SHA-256 of the settings file the server had when we looked
+SCRATCH=""                            # a folder of our own for the server's copy; gone when the script ends
 
 # ---------------------------------------------------------------- small helpers
 
@@ -750,9 +764,96 @@ step_tests() {
   fi
 }
 
+# A file in ~/nadi on the server, on standard output. Exit 44 is the clear "there is none", so an ssh
+# that failed, or a file that could not be read, is never taken for a server without one.
+IFS= read -r -d '' FETCH_SH <<'SH' || true
+cd "$HOME" || exit 1
+if [ ! -e "$1" ] && [ ! -L "$1" ]; then exit 44; fi
+exec cat -- "$1"
+SH
+
+# One of the commands of backend/nadi/settings_file.py, on this computer.
+settings_file() {
+  PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys
+sys.path[0] = sys.argv.pop(1)
+from nadi import settings_file
+sys.exit(settings_file.main(sys.argv[1:]))' "$BACKEND_DIR" "$@"
+}
+
+fetch_settings() {  # sets SCRATCH (with live.toml, and base.toml when there is one) and SERVER_SHA
+  local rc=0
+  SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/nadi-settings.XXXXXX")"
+  trap 'rm -rf -- "${SCRATCH:?}"' EXIT
+  on_server "$FETCH_SH" "$REMOTE_DIR/nadi.toml" > "$SCRATCH/live.toml" || rc=$?
+  case "$rc" in
+    0)  SERVER_SHA="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$SCRATCH/live.toml")" ;;
+    44) SERVER_SHA="none"; rm -f -- "$SCRATCH/live.toml"; return 0 ;;
+    *)  die "Could not read the settings file on $SSH_HOST (ssh exit $rc). Is the network (or Tailscale) up? Nothing was changed." ;;
+  esac
+  rc=0
+  on_server "$FETCH_SH" "$REMOTE_DIR/nadi.toml.deployed" > "$SCRATCH/base.toml" || rc=$?
+  case "$rc" in
+    0)  ;;
+    44) rm -f -- "$SCRATCH/base.toml" ;;
+    *)  die "Could not read ~/$REMOTE_DIR/nadi.toml.deployed on $SSH_HOST (ssh exit $rc). Nothing was changed." ;;
+  esac
+}
+
+# Bring what only the server's settings file has into yours. See "Five decisions" at the top.
+step_settings() {
+  local out="" rc=0
+  step "The settings on the server"
+  fetch_settings
+  if [ "$SERVER_SHA" = "none" ]; then
+    ok "there are none yet"
+    return 0
+  fi
+  if [ "$REPLACE" -eq 1 ]; then
+    note "whatever was changed there is replaced by $CONFIG (--replace-settings)"
+    hint "The old file stays there as ~/$REMOTE_DIR/nadi.toml.replaced."
+    return 0
+  fi
+  set -- "$CONFIG" "$SCRATCH/live.toml"
+  if [ -f "$SCRATCH/base.toml" ]; then set -- "$@" "$SCRATCH/base.toml"; fi
+  if [ "$TAKE_ALL" -eq 1 ]; then set -- --all "$@"; fi
+  out="$(settings_file merge "$@")" || rc=$?
+  case "$rc" in
+    0)
+      ok "nothing in them that $CONFIG lacks" ;;
+    10)
+      ok "changed there, and now in $CONFIG too:"
+      say "$out"
+      hint "If you keep that file in git, commit it." ;;
+    11)
+      note "changed there:"
+      say "$out"
+      die "The settings on the server were changed in more than their services. A deploy does not take that by
+  itself, and does not drop it either. Nothing was sent. Look at the lines above, then one of these:
+    ./deploy.sh pull                         takes all of it into $CONFIG
+    ./deploy.sh deploy --replace-settings    drops it (the old file stays on the server as nadi.toml.replaced)" ;;
+    12)
+      note "changed there:"
+      say "$out"
+      die "Your settings file and the one on the server do not go together by themselves. Nothing was changed.
+  Put what you want to keep from the lines above into $CONFIG by hand. Then
+    ./deploy.sh deploy --replace-settings    sends it (the old file stays on the server as nadi.toml.replaced)" ;;
+    *)
+      say "$out"
+      die "The settings on the server could not be compared with $CONFIG. Nothing was sent." ;;
+  esac
+  if [ "$TAKE_ALL" -eq 1 ]; then return 0; fi
+  out="$(settings_file gone "$CONFIG" "$SCRATCH/live.toml")" || die "The settings on the server could not be compared with $CONFIG. Nothing was sent."
+  if [ -n "$out" ]; then
+    note "on the server now, and not in $CONFIG, so this deploy takes it off:"
+    say "$out"
+    hint "Not meant? The old file stays there as ~/$REMOTE_DIR/nadi.toml.replaced: put the lines back and deploy again."
+  fi
+}
+
 step_sync() {
+  local rc=0
   step "Copying to $SSH_HOST:~/$REMOTE_DIR"
-  on_server 'true' || die "Cannot reach $SSH_HOST over ssh. Is the network (or Tailscale) up? Nothing was changed."
 
   # Make the folders. data/ holds the SQLite history: it is created once (mode 700:
   # only your user may open it) and no deploy ever writes into it or deletes it.
@@ -777,11 +878,18 @@ step_sync() {
 
   # The settings file goes beside them as ~/nadi/nadi.toml, mode 600: it lists this
   # server's addresses and what runs on it, and no other account on the machine needs
-  # to read that. It is written under another name first and then moved into place, so
-  # Nadi can never start on half a file.
+  # to read that. The backend that was just sent puts it in place, under the lock the page's
+  # "Watch it" takes too: in one step, and only if the file is still the one we looked at.
+  # It leaves a copy beside it, nadi.toml.deployed, for the next deploy to compare with, and
+  # the file that was there before as nadi.toml.replaced.
   ssh "${SSH_OPTS[@]}" "$SSH_HOST" \
-    "umask 077 && cat > $REMOTE_DIR/nadi.toml.new && chmod 600 $REMOTE_DIR/nadi.toml.new && mv -f $REMOTE_DIR/nadi.toml.new $REMOTE_DIR/nadi.toml" \
-    < "$CONFIG" || die "Could not write the settings file on the server. The service was not restarted."
+    "cd $REMOTE_DIR/backend && PYTHONDONTWRITEBYTECODE=1 exec python3 -m nadi.settings_file put $SERVER_SHA \"\$HOME/$REMOTE_DIR/nadi.toml\"" \
+    < "$CONFIG" || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    die "The settings on the server were changed just now, while this ran. They were left as they are, and the
+  service was not restarted. Run the same command again: it takes the change along."
+  fi
+  if [ "$rc" -ne 0 ]; then die "Could not write the settings file on the server. The service was not restarted."; fi
   ok "nadi.toml (your settings, readable by your user only)"
 }
 
@@ -853,9 +961,19 @@ step_verify() {
   fi
 }
 
+cmd_pull() {
+  TAKE_ALL=1
+  step_settings
+  if [ "$SERVER_SHA" != "none" ]; then
+    say ""
+    say "  Nothing was sent. ./deploy.sh sends $CONFIG to the server."
+  fi
+}
+
 cmd_deploy() {
   step_check_files
   step_tests
+  step_settings
   step_sync
   step_install_unit
   step_verify
@@ -918,7 +1036,11 @@ cmd_status() {
     echo "  restarts:   $(get NRestarts) (automatic ones)"
     cd "$HOME"
     if [ -f "$dir/nadi.toml" ]; then
-      echo "  settings:   ~/$dir/nadi.toml"
+      if [ -f "$dir/nadi.toml.deployed" ] && ! cmp -s "$dir/nadi.toml" "$dir/nadi.toml.deployed"; then
+        echo "  settings:   ~/$dir/nadi.toml, changed there since the last deploy (./deploy.sh pull brings it home)"
+      else
+        echo "  settings:   ~/$dir/nadi.toml"
+      fi
     else
       echo "  settings:   ~/$dir/nadi.toml is missing, so Nadi runs on its defaults (127.0.0.1 only)"
     fi
@@ -945,7 +1067,19 @@ cmd_logs() {
   on_server 'journalctl --user -u "$1" -n 80 --no-pager' "$UNIT"
 }
 
+# The settings file goes too, unless it says something your copy may not have.
+IFS= read -r -d '' UNDO_SETTINGS_SH <<'SH' || true
+cd "$HOME/$1" 2>/dev/null || exit 0
+rm -f -- nadi.toml.new
+if [ ! -f nadi.toml ] || cmp -s nadi.toml nadi.toml.deployed 2>/dev/null; then
+  rm -f -- nadi.toml nadi.toml.deployed nadi.toml.replaced
+else
+  echo kept
+fi
+SH
+
 cmd_undo() {
+  local kept=""
   step "Removing Nadi from $SSH_HOST"
   on_server '
     set -u
@@ -955,10 +1089,16 @@ cmd_undo() {
     rm -f -- "$3/$1"
     systemctl --user daemon-reload
     systemctl --user reset-failed "$1" 2>/dev/null || true
-    rm -rf -- "$2/backend" "$2/web"
-    rm -f -- "$2/nadi.toml" "$2/nadi.toml.new"' "$UNIT" "$REMOTE_DIR" "$UNIT_DIR"
+    rm -rf -- "$2/backend" "$2/web"' "$UNIT" "$REMOTE_DIR" "$UNIT_DIR"
+  kept="$(on_server "$UNDO_SETTINGS_SH" "$REMOTE_DIR")" || kept="kept"
   ok "service stopped and disabled, unit file removed"
-  ok "~/$REMOTE_DIR/backend, ~/$REMOTE_DIR/web and ~/$REMOTE_DIR/nadi.toml removed"
+  if [ -n "$kept" ]; then
+    ok "~/$REMOTE_DIR/backend and ~/$REMOTE_DIR/web removed"
+    note "~/$REMOTE_DIR/nadi.toml stays: it may have been changed there since the last deploy"
+    hint "./deploy.sh pull brings those changes into $CONFIG."
+  else
+    ok "~/$REMOTE_DIR/backend, ~/$REMOTE_DIR/web and ~/$REMOTE_DIR/nadi.toml removed"
+  fi
   if [ -n "$(on_server 'ss -ltnH "sport = :$1"' "$PORT" || true)" ]; then
     bad "something is still listening on port $PORT on the server"
   else
@@ -1421,7 +1561,7 @@ check_granted() {
 }
 
 usage() {
-  sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 main() {
@@ -1429,10 +1569,11 @@ main() {
   SKIP_TESTS=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      deploy|status|logs|root-setup) cmd="$1" ;;
+      deploy|status|logs|pull|root-setup) cmd="$1" ;;
       undo)
         if [ "$cmd" = "root-setup" ]; then cmd="root-undo"; else cmd="undo"; fi ;;
       --skip-tests)            SKIP_TESTS=1 ;;
+      --replace-settings)      REPLACE=1 ;;
       --config)
         [ "$#" -ge 2 ] || die "--config needs the path of your settings file."
         CONFIG="$2"; shift ;;
@@ -1442,9 +1583,11 @@ main() {
     esac
     shift
   done
+  if [ "$REPLACE" -eq 1 ] && [ "$cmd" != "deploy" ]; then die "--replace-settings goes with a deploy only."; fi
   load_settings
   case "$cmd" in
     deploy) cmd_deploy ;;
+    pull)   cmd_pull ;;
     status) cmd_status ;;
     logs)   cmd_logs ;;
     undo)   cmd_undo ;;

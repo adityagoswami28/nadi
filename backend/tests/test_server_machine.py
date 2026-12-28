@@ -1,7 +1,8 @@
-"""`POST /api/act/job` and `POST /api/act/machine`: Run now and the server card's two buttons.
+"""`POST /api/act/job`, `POST /api/act/machine` and `POST /api/act/watch`: Run now, the server card's
+two buttons, and "Watch it".
 
 They go through the same checks as every other press (test_server_demos.py has those in full);
-here is what each of the two addresses adds: its body, its refusals, and that a refused request
+here is what each of these addresses adds: its body, its refusals, and that a refused request
 never reaches the App.
 """
 
@@ -27,6 +28,7 @@ class MachineRouteCase(base.ServerCase):
         self.answer = (200, {"ok": True, "job": {"key": "backup"}, "say": "Nightly backup is running."})
         self.app.act_job = lambda key, asker: self.asked.append(("job", key, asker["name"])) or self.answer
         self.app.act_machine = lambda do, asker: self.asked.append(("machine", do, asker["name"])) or self.answer
+        self.app.act_watch = lambda key, do, asker: self.asked.append(("watch", key, do, asker["name"])) or self.answer
         who.forget()
         self.addCleanup(who.forget)
         trust_serve(self)
@@ -117,6 +119,46 @@ class MachineRouteTests(MachineRouteCase):
         def broken(*_args):
             raise RuntimeError("boom")
         self.app.act_machine = broken
+        status, raw = self.post()
+        self.assertEqual((status, json.loads(raw)["error"]), (502, "failed"))
+
+
+class WatchRouteTests(MachineRouteCase):
+    PATH = "/api/act/watch"
+    BODY = b'{"service":"auto.recipe-box","do":"add"}'
+
+    def test_the_key_the_word_and_who_asked_are_handed_on_and_nothing_else(self):
+        self.assertEqual(self.post()[0], 200)
+        self.assertEqual(self.post(body=b'{"service":"recipe-box","do":"remove","unit":"ssh.service","label":"x",'
+                                        b'"path":"/etc/passwd","toml":"[actions]"}')[0], 200)
+        self.assertEqual(self.asked, [("watch", "auto.recipe-box", "add", "Asha"), ("watch", "recipe-box", "remove", "Asha")])
+
+    def test_400_a_body_that_is_not_what_it_should_be(self):
+        for body in (b"", b"[]", b"{}", b'{"service":"auto.x"}', b'{"service":"auto.x","do":"start"}', b'{"service":7,"do":"add"}',
+                     b'{"service":"auto.x","do":["add"]}', b'{"service":"","do":"add"}', b'{"do":"add"}',
+                     b'{"service":"' + b"x" * 300 + b'","do":"add"}', b'{"service":"auto.x","do":"add","x":"' + b"x" * 1100 + b'"}'):
+            self.refused(400, "bad-request", body=body)
+
+    def test_400_403_405_the_shared_checks(self):
+        self.refused(400, "bad-request", drop=("X-Nadi-Action",))
+        self.refused(400, "bad-request", Content_Type="text/plain")
+        self.refused(403, "not-allowed", Origin="https://evil.example")
+        self.refused(403, "not-allowed", drop=("Origin",))
+        data = self.refused(403, "not-allowed", Tailscale_User_Login="sam@example.com")
+        self.assertEqual(data["say"], "This device may not change what Nadi watches.")
+        self.app.watch = {"actions": actions.check_settings(None)}
+        self.assertEqual(self.post()[0], 405)
+        self.assertEqual(self.asked, [])
+
+    def test_what_the_app_answers_is_passed_on(self):
+        self.answer = (409, {"ok": False, "error": "bad-settings", "say": "The settings file has a mistake in it."})
+        status, raw = self.post()
+        self.assertEqual((status, json.loads(raw)), self.answer)
+
+    def test_a_bug_is_a_502(self):
+        def broken(*_args):
+            raise RuntimeError("boom")
+        self.app.act_watch = broken
         status, raw = self.post()
         self.assertEqual((status, json.loads(raw)["error"]), (502, "failed"))
 

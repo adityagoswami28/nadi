@@ -1,6 +1,6 @@
 # Nadi: a health page for a home server. It reads. When the settings file switches them
-# on, it can also start a coding agent that looks into an issue, and stop or start a demo
-# server of your own user.
+# on, it can also start a coding agent that looks into an issue, stop or start a demo
+# server of your own user, and add a service it found to that settings file.
 #
 # A systemd *user* unit: it runs as your own user, never as root, and installing it needs
 # no sudo. It lives in ~/.config/systemd/user/nadi.service; `deploy.sh` puts it there.
@@ -23,6 +23,9 @@ WorkingDirectory=%h/nadi/backend
 ExecStart=/usr/bin/python3 -m nadi
 
 # The settings file: where Nadi listens ([server] bind and port) and what it watches.
+# With [actions.watch] in it, "Watch it" on the page adds a service to it. Nothing below
+# keeps Nadi from writing there, or anywhere else your user may (see "Deliberately NOT
+# here"), so what guards the file is Nadi's own code: backend/nadi/settings_file.py.
 # There is no address in this unit on purpose. Without that file Nadi listens on the
 # machine's own loopback address only, so a missing file can never open it to a network.
 # An address in the file that does not exist yet at boot (a Tailscale address before

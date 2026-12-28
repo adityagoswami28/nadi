@@ -11,7 +11,7 @@ import { icon, levelIcon, hasIcon } from "./icons.js";
 import { bindNote, issueModel, rowId } from "./note.js";
 import { safeLink, footPromise, onActions, withServiceHolds } from "./actions.js";
 import { roomView } from "./rooms.js";
-import { foundModel, foundLook, foundMoreLine, openOf, openLink, openExtra, renderContainers, initRunning } from "./running.js";
+import { foundModel, foundLook, foundMoreLine, openOf, openLink, openExtra, watchedExtra, renderContainers, initRunning } from "./running.js";
 // Run now: a job's run under its row, and the job's part of its note (runnow.js)
 import { withRunHolds, runLine, runWords, runningModel, onRun } from "./runnow.js";
 import { rewindOn } from "./rewind.js";
@@ -158,8 +158,8 @@ function renderServices(st) {
       };
       // what can be done to it now, for the services that have buttons; the others have the words alone
       const service = svc.key ? { key: svc.key, name, can: Array.isArray(svc.can) ? svc.can : [] } : null;
-      const extra = openExtra(svc.open, name, !ok);          // Open, and whether its page answers now
-      bindNote(btn, () => ({ ...words(), service, extra }));
+      // Open, and the way back for one that was added from the page (running.js); read anew for each showing
+      bindNote(btn, () => ({ ...words(), service, extra: watchedExtra(svc, name, ok) }));
       list.append(h("li", { class: "lamp" + (key ? " has-note" : ""), id: key ? rowId(key) : null, dataset: { level: lvl, lit: String(ok) } },
         btn, openLink(openOf(svc.open), name, { cls: "open-link lamp-open", down: !ok })));
     }
